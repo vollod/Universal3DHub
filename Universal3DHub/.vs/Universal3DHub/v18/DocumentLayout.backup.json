@@ -1,0 +1,79 @@
+{
+  "Version": 1,
+  "WorkspaceRootPath": "D:\\Temp\\Universal3DHub\\",
+  "Documents": [
+    {
+      "AbsoluteMoniker": "D:0:0:{B7E4E210-6A8C-4D9E-9F1A-82C1D4E3B901}|Universal3DHub\\Universal3DHub.csproj|d:\\temp\\universal3dhub\\universal3dhub\\views\\aicopilotview.xaml||{F11ACC28-31D1-4C80-A34B-F4E09D3D753C}",
+      "RelativeMoniker": "D:0:0:{B7E4E210-6A8C-4D9E-9F1A-82C1D4E3B901}|Universal3DHub\\Universal3DHub.csproj|solutionrelative:universal3dhub\\views\\aicopilotview.xaml||{F11ACC28-31D1-4C80-A34B-F4E09D3D753C}"
+    }
+  ],
+  "DocumentGroupContainers": [
+    {
+      "Orientation": 0,
+      "VerticalTabListWidth": 256,
+      "DocumentGroups": [
+        {
+          "DockedWidth": 200,
+          "SelectedChildIndex": 8,
+          "Children": [
+            {
+              "$type": "Bookmark",
+              "Name": "ST:0:0:{1c64b9c2-e352-428e-a56d-0ace190b99a6}"
+            },
+            {
+              "$type": "Bookmark",
+              "Name": "ST:0:0:{ae3b51e3-5a57-49b6-baf2-ed10eda982cc}"
+            },
+            {
+              "$type": "Bookmark",
+              "Name": "ST:0:0:{3ae79031-e1bc-11d0-8f78-00a0c9110057}"
+            },
+            {
+              "$type": "Bookmark",
+              "Name": "ST:0:0:{a0550017-e1d7-4d15-bb20-88380d43322b}"
+            },
+            {
+              "$type": "Bookmark",
+              "Name": "ST:1:0:{3ae79031-e1bc-11d0-8f78-00a0c9110057}"
+            },
+            {
+              "$type": "Bookmark",
+              "Name": "ST:124950595:0:{66ccb258-66db-43d5-b3af-beeba42f32ec}"
+            },
+            {
+              "$type": "Bookmark",
+              "Name": "ST:1145075232:0:{66ccb258-66db-43d5-b3af-beeba42f32ec}"
+            },
+            {
+              "$type": "Bookmark",
+              "Name": "ST:0:0:{aa2115a1-9712-457b-9047-dbb71ca2cdd2}"
+            },
+            {
+              "$type": "Document",
+              "DocumentIndex": 0,
+              "Title": "AiCopilotView.xaml",
+              "DocumentMoniker": "D:\\Temp\\Universal3DHub\\Universal3DHub\\Views\\AiCopilotView.xaml",
+              "RelativeDocumentMoniker": "Universal3DHub\\Views\\AiCopilotView.xaml",
+              "ToolTip": "D:\\Temp\\Universal3DHub\\Universal3DHub\\Views\\AiCopilotView.xaml",
+              "RelativeToolTip": "Universal3DHub\\Views\\AiCopilotView.xaml",
+              "Icon": "ae27a6b0-e345-4288-96df-5eaf394ee369.003549|",
+              "WhenOpened": "2026-12-19T13:38:43.885Z",
+              "EditorCaption": "",
+              "OwnerCaption": "%2"
+            }
+          ]
+        },
+        {
+          "DockedWidth": 105,
+          "SelectedChildIndex": -1,
+          "Children": [
+            {
+              "$type": "Bookmark",
+              "Name": "RST:0:0:{b012f8a2-cb76-6038-7dcd-089523f4ba47}"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

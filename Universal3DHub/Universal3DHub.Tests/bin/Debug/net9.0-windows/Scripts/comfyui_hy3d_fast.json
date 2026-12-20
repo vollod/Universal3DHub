@@ -1,0 +1,146 @@
+{
+  "10": {
+    "inputs": {
+      "model": "__MODEL__",
+      "attention_mode": "sdpa",
+      "cublas_ops": true
+    },
+    "class_type": "Hy3DModelLoader",
+    "_meta": {
+      "title": "Hy3DModelLoader"
+    }
+  },
+  "13": {
+    "inputs": {
+      "image": "__IMAGE__"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "Загрузить изображение"
+    }
+  },
+  "17": {
+    "inputs": {
+      "filename_prefix": "__OUTPUT_PREFIX__",
+      "file_format": "glb",
+      "save_file": true,
+      "trimesh": [
+        "59",
+        0
+      ]
+    },
+    "class_type": "Hy3DExportMesh",
+    "_meta": {
+      "title": "Hy3DExportMesh (Fast Mesh)"
+    }
+  },
+  "52": {
+    "inputs": {
+      "width": 518,
+      "height": 518,
+      "interpolation": "lanczos",
+      "method": "pad",
+      "condition": "always",
+      "multiple_of": 2,
+      "image": [
+        "13",
+        0
+      ]
+    },
+    "class_type": "ImageResize+",
+    "_meta": {
+      "title": "Image Resize"
+    }
+  },
+  "55": {
+    "inputs": {
+      "mode": "base",
+      "use_jit": true
+    },
+    "class_type": "TransparentBGSession+",
+    "_meta": {
+      "title": "InSPyReNet TransparentBG"
+    }
+  },
+  "56": {
+    "inputs": {
+      "rembg_session": [
+        "55",
+        0
+      ],
+      "image": [
+        "52",
+        0
+      ]
+    },
+    "class_type": "ImageRemoveBackground+",
+    "_meta": {
+      "title": "Image Remove Background"
+    }
+  },
+  "59": {
+    "inputs": {
+      "remove_floaters": true,
+      "remove_degenerate_faces": true,
+      "reduce_faces": true,
+      "max_facenum": 50000,
+      "smooth_normals": false,
+      "trimesh": [
+        "140",
+        0
+      ]
+    },
+    "class_type": "Hy3DPostprocessMesh",
+    "_meta": {
+      "title": "Hy3D Postprocess Mesh"
+    }
+  },
+  "140": {
+    "inputs": {
+      "box_v": 1.01,
+      "octree_resolution": 256,
+      "num_chunks": 32000,
+      "mc_level": 0,
+      "mc_algo": "mc",
+      "enable_flash_vdm": true,
+      "force_offload": true,
+      "vae": [
+        "10",
+        1
+      ],
+      "latents": [
+        "141",
+        0
+      ]
+    },
+    "class_type": "Hy3DVAEDecode",
+    "_meta": {
+      "title": "Hy3D VAE Decode"
+    }
+  },
+  "141": {
+    "inputs": {
+      "guidance_scale": 5.5,
+      "steps": 30,
+      "seed": "__SEED__",
+      "scheduler": "FlowMatchEulerDiscreteScheduler",
+      "force_offload": true,
+      "pipeline": [
+        "10",
+        0
+      ],
+      "image": [
+        "52",
+        0
+      ],
+      "mask": [
+        "56",
+        1
+      ]
+    },
+    "class_type": "Hy3DGenerateMesh",
+    "_meta": {
+      "title": "Hy3DGenerateMesh"
+    }
+  }
+}

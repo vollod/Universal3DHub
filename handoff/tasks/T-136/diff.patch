@@ -1,0 +1,739 @@
+diff --git a/tools/verify.ps1 b/tools/verify.ps1
+--- a/tools/verify.ps1
++++ b/tools/verify.ps1
+@@ -1,12 +1,14 @@
+-# Единая проверка проекта: сборка, тесты, скрипты, JSON.
++# Единая проверка проекта: сборка, тесты, скрипты, JSON, веб-инспектор.
+ # Используется локально и в CI (.github/workflows/verify.yml).
+ #
+ #   pwsh tools/verify.ps1                       # полная проверка + logs/build.txt
+ #   pwsh tools/verify.ps1 -NoTests              # только сборка
++#   pwsh tools/verify.ps1 -SkipWeb              # без npm run lint/build
+ #   pwsh tools/verify.ps1 -LogPath logs/out.txt # свой путь лога
+ 
+ param(
+     [switch]$NoTests,
++    [switch]$SkipWeb,
+     [string]$LogPath = "logs/build.txt"
+ )
+ 
+@@ -64,28 +66,62 @@
+     $python = Get-Command python -ErrorAction SilentlyContinue
+     if ($null -eq $python) {
+         Write-LogLine "== python не найден, проверки скриптов пропущены =="
+-        $statusLine = "STATUS: PASS (without python checks)"
+-        Write-LogLine $statusLine
+-        exit 0
+     }
++    else {
++        $env:PYTHONIOENCODING = "utf-8"
+ 
+-    $env:PYTHONIOENCODING = "utf-8"
++        Invoke-Logged "== python -m compileall (Scripts, tools) ==" { python -m compileall -q Scripts tools }
+ 
+-    Write-LogLine "== py_compile: Scripts/*.py =="
+-    Get-ChildItem (Join-Path $root "Scripts\*.py") | ForEach-Object {
+-        $file = $_.FullName
+-        Invoke-Logged "  py_compile $($_.Name)" { python -m py_compile $file }
++        Write-LogLine "== py_compile: Scripts/*.py =="
++        Get-ChildItem (Join-Path $root "Scripts\*.py") | ForEach-Object {
++            $file = $_.FullName
++            Invoke-Logged "  py_compile $($_.Name)" { python -m py_compile $file }
++        }
++
++        Write-LogLine "== py_compile: tools/*.py =="
++        Get-ChildItem (Join-Path $root "tools\*.py") | ForEach-Object {
++            $file = $_.FullName
++            Invoke-Logged "  py_compile $($_.Name)" { python -m py_compile $file }
++        }
++
++        $hasPyflakes = $false
++        python -c "import pyflakes" 2>$null
++        if ($LASTEXITCODE -eq 0) { $hasPyflakes = $true }
++        if ($hasPyflakes) {
++            Invoke-Logged "== pyflakes: Scripts ==" { python -m pyflakes Scripts }
++        }
++        else {
++            Write-LogLine "[INFO] pyflakes не установлен (пропущен); при желании выполните: pip install pyflakes"
++        }
++
++        Invoke-Logged "== json (bone_mapping, presets, STATE) ==" {
++            python -c "import json, glob, sys; json.load(open('bone_mapping.json', encoding='utf-8')); s=json.load(open('handoff/STATE.json', encoding='utf-8')); assert s['turn'] in ('agent','gemini'), s['turn']; comfy=glob.glob('Scripts/comfyui_*.json'); [json.load(open(p, encoding='utf-8')) for p in comfy]; ptex=glob.glob('Scripts/material_maker_presets/*.ptex'); [json.load(open(p, encoding='utf-8')) for p in ptex]; print(f'JSON ok: turn={s[\"turn\"]}, comfyui={len(comfy)}, ptex={len(ptex)}')"
++        }
++
++        Invoke-Logged "== unity no-exec check ==" {
++            python -c "import re; txt=open('Scripts/UnityLiveBridge.cs', encoding='utf-8').read(); assert not re.search(r'case\s+\"exec\"\s*:|cmd\s*==\s*\"exec\"', txt), 'exec forbidden in UnityLiveBridge.cs'; print('UnityLiveBridge.cs no-exec ok')"
++        }
++    }
++
++    if (-not $SkipWeb) {
++        $npm = Get-Command npm -ErrorAction SilentlyContinue
++        $pkgJson = Join-Path $root "package.json"
++        $nodeModules = Join-Path $root "node_modules"
++        if ($null -eq $npm) {
++            Write-LogLine "[INFO] npm не найден — проверка веб-инспектора пропущена"
++        }
++        elseif (-not (Test-Path $pkgJson)) {
++            Write-LogLine "[INFO] package.json не найден — проверка веб-инспектора пропущена"
++        }
++        elseif (-not (Test-Path $nodeModules)) {
++            Write-LogLine "[INFO] node_modules отсутствует — выполните npm install для проверки веб-инспектора"
++        }
++        else {
++            Invoke-Logged "== npm run lint ==" { npm run lint }
++            Invoke-Logged "== npm run build ==" { npm run build }
++        }
+     }
+ 
+-    Write-LogLine "== py_compile: tools/*.py =="
+-    Get-ChildItem (Join-Path $root "tools\*.py") | ForEach-Object {
+-        $file = $_.FullName
+-        Invoke-Logged "  py_compile $($_.Name)" { python -m py_compile $file }
+-    }
+-
+-    Invoke-Logged "== json ==" { python -c "import json; json.load(open('bone_mapping.json', encoding='utf-8')); print('bone_mapping.json ok')" }
+-    Invoke-Logged "== state ==" { python -c "import json; s=json.load(open('handoff/STATE.json', encoding='utf-8')); assert s['turn'] in ('agent','gemini'), s['turn']; print('STATE.json ok, turn=' + s['turn'])" }
+-
+     $statusLine = "STATUS: PASS"
+     Write-LogLine "`nВСЁ ЗЕЛЁНОЕ"
+     Write-LogLine $statusLine
+@@ -98,4 +134,3 @@
+ finally {
+     Pop-Location
+ }
+-
+diff --git a/tools/verify.cmd b/tools/verify.cmd
+new file mode 100644
+index 0000000..a28a5de
+--- /dev/null
++++ b/tools/verify.cmd
+@@ -0,0 +1,135 @@
++@echo off
++setlocal EnableExtensions EnableDelayedExpansion
++chcp 65001 >nul
++set "PYTHONIOENCODING=utf-8"
++
++pushd "%~dp0.." >nul
++set "NO_TESTS=0"
++set "SKIP_WEB=0"
++set "LOG_FILE=logs\build.txt"
++
++:parse_args
++if "%~1"=="" goto args_done
++if /i "%~1"=="--no-tests" (
++    set "NO_TESTS=1"
++    shift
++    goto parse_args
++)
++if /i "%~1"=="-NoTests" (
++    set "NO_TESTS=1"
++    shift
++    goto parse_args
++)
++if /i "%~1"=="--skip-web" (
++    set "SKIP_WEB=1"
++    shift
++    goto parse_args
++)
++if /i "%~1"=="-SkipWeb" (
++    set "SKIP_WEB=1"
++    shift
++    goto parse_args
++)
++shift
++goto parse_args
++
++:args_done
++if not exist "logs" mkdir "logs"
++echo === Verify started: %DATE% %TIME% ===> "%LOG_FILE%"
++
++echo == dotnet build ==
++echo == dotnet build ==>> "%LOG_FILE%"
++dotnet build "Universal3DHub\Universal3DHub.sln" -c Release --no-incremental -v m
++if errorlevel 1 goto fail
++
++if "%NO_TESTS%"=="0" (
++    echo == dotnet test ==
++    echo == dotnet test ==>> "%LOG_FILE%"
++    dotnet test "Universal3DHub\Universal3DHub.sln" -c Release --no-build -v q
++    if errorlevel 1 goto fail
++)
++
++where python >nul 2>nul
++if errorlevel 1 (
++    echo [INFO] python не найден, проверки скриптов пропущены
++    echo [INFO] python not found, script checks skipped>> "%LOG_FILE%"
++    goto check_web
++)
++
++echo == python -m compileall (Scripts, tools) ==
++echo == python -m compileall (Scripts, tools) ==>> "%LOG_FILE%"
++python -m compileall -q Scripts tools
++if errorlevel 1 goto fail
++
++echo == py_compile: Scripts\*.py ==
++for %%F in (Scripts\*.py) do (
++    echo   py_compile %%~nxF
++    python -m py_compile "%%F"
++    if errorlevel 1 goto fail
++)
++
++echo == py_compile: tools\*.py ==
++for %%F in (tools\*.py) do (
++    echo   py_compile %%~nxF
++    python -m py_compile "%%F"
++    if errorlevel 1 goto fail
++)
++
++python -c "import pyflakes" >nul 2>nul
++if errorlevel 1 (
++    echo [INFO] pyflakes не установлен (пропущен); при желании: pip install pyflakes
++    echo [INFO] pyflakes skipped>> "%LOG_FILE%"
++) else (
++    echo == pyflakes: Scripts ==
++    echo == pyflakes: Scripts ==>> "%LOG_FILE%"
++    python -m pyflakes Scripts
++    if errorlevel 1 goto fail
++)
++
++echo == json (bone_mapping, presets, STATE) ==
++echo == json ==>> "%LOG_FILE%"
++python -c "import json, glob; json.load(open('bone_mapping.json', encoding='utf-8')); s=json.load(open('handoff/STATE.json', encoding='utf-8')); assert s['turn'] in ('agent','gemini'), s['turn']; comfy=glob.glob('Scripts/comfyui_*.json'); [json.load(open(p, encoding='utf-8')) for p in comfy]; ptex=glob.glob('Scripts/material_maker_presets/*.ptex'); [json.load(open(p, encoding='utf-8')) for p in ptex]; print(f'JSON ok: turn={s[\"turn\"]}, comfyui={len(comfy)}, ptex={len(ptex)}')"
++if errorlevel 1 goto fail
++
++echo == unity no-exec check ==
++echo == unity no-exec check ==>> "%LOG_FILE%"
++python -c "import re; txt=open('Scripts/UnityLiveBridge.cs', encoding='utf-8').read(); assert not re.search(r'case\s+\"exec\"\s*:|cmd\s*==\s*\"exec\"', txt), 'exec forbidden in UnityLiveBridge.cs'; print('UnityLiveBridge.cs no-exec ok')"
++if errorlevel 1 goto fail
++
++:check_web
++if "%SKIP_WEB%"=="1" goto pass
++where npm >nul 2>nul
++if errorlevel 1 (
++    echo [INFO] npm не найден — проверка веб-инспектора пропущена
++    goto pass
++)
++if not exist "package.json" goto pass
++if not exist "node_modules" (
++    echo [INFO] node_modules отсутствует — выполните npm install для проверки веб-инспектора
++    goto pass
++)
++
++echo == npm run lint ==
++echo == npm run lint ==>> "%LOG_FILE%"
++call npm run lint
++if errorlevel 1 goto fail
++
++echo == npm run build ==
++echo == npm run build ==>> "%LOG_FILE%"
++call npm run build
++if errorlevel 1 goto fail
++
++:pass
++echo.
++echo ВСЁ ЗЕЛЁНОЕ
++echo STATUS: PASS
++echo STATUS: PASS>> "%LOG_FILE%"
++popd >nul
++exit /b 0
++
++:fail
++echo.
++echo STATUS: FAIL
++echo STATUS: FAIL>> "%LOG_FILE%"
++popd >nul
++exit /b 1
+diff --git a/Scripts/blender_live_addon.py b/Scripts/blender_live_addon.py
+--- a/Scripts/blender_live_addon.py
++++ b/Scripts/blender_live_addon.py
+@@ -42,7 +42,7 @@
+ 
+ import bmesh
+ import bpy
+-from mathutils import Euler, Matrix, Quaternion, Vector
++from mathutils import Euler, Matrix, Vector
+ try:
+     from mathutils.bvhtree import BVHTree
+ except Exception:
+@@ -972,21 +972,6 @@
+             _mark_command(fn_name)
+         return res
+ 
+-    if action in ("reconstruct_and_clean_mesh", "i23d_reconstruct_and_clean"):
+-        if _modeling_ops is None:
+-            if _SCRIPT_DIR and _SCRIPT_DIR not in sys.path:
+-                sys.path.insert(0, _SCRIPT_DIR)
+-            import blender_ops_modeling as _modeling_ops
+-        res = _modeling_ops.reconstruct_and_clean_mesh(
+-            payload,
+-            render_fn=_render_qa_views,
+-            qa_fn=_validate_scene_qa,
+-            fit_clothing_fn=_fit_clothing_layers,
+-        )
+-        if res.get("ok"):
+-            _mark_command("reconstruct_and_clean_mesh")
+-        return res
+-
+     if action in ("assemble_hybrid_creature", "assemble_hybrid", "transform_species_hybrid"):
+         global _hybrid_ops
+         if _hybrid_ops is None:
+@@ -3251,6 +3236,7 @@
+ 
+ 
+ def _fit_clothing_cross_gen(payload: dict) -> dict:
++    scene = bpy.context.scene
+     body_obj, target_arm = _resolve_cross_gen_body_and_armature(payload)
+     if body_obj is None:
+         return {
+@@ -5407,7 +5393,7 @@
+     mat_names = [m.name for m in touched_materials]
+     action_label = str(payload.get("action") or "material_texture_swap").strip().lower()
+     _mark_command(action_label)
+-    spec_note = ", обновлен materials_spec.json" if updated_spec_path else ""
++    spec_note = f", обновлен materials_spec.json" if updated_spec_path else ""
+     tex_note = f", текстур={len(tex_reports)}" if tex_reports else ""
+     preset_note = f", preset={preset_raw}" if preset_raw else ""
+     return {
+@@ -5503,6 +5489,7 @@
+     if check_bones:
+         primary_arm = armatures[0] if armatures else None
+         for arm in armatures:
++            bone_names = set(arm.data.bones.keys())
+             for bone in arm.data.bones:
+                 if _SUFFIX_RE.search(bone.name):
+                     unmapped_bones.append(f"{arm.name}:{bone.name}")
+@@ -5934,6 +5921,32 @@
+     return 0.08
+ 
+ 
++def _normalize_bridge_response(resp: object) -> dict:
++    if not isinstance(resp, dict):
++        return {"ok": False, "output": "", "error": "Некорректный формат ответа моста.", "warnings": [], "appliedCount": 0, "data": None}
++    data = resp.get("data")
++    warnings = resp.get("warnings")
++    if not isinstance(warnings, list):
++        data_warnings = data.get("warnings") if isinstance(data, dict) else None
++        warnings = list(data_warnings) if isinstance(data_warnings, list) else []
++    raw_applied = resp.get("appliedCount")
++    if not isinstance(raw_applied, (int, float)) or isinstance(raw_applied, bool):
++        raw_applied = 0
++        if isinstance(data, dict):
++            for key in ("appliedCount", "applied_count", "modifiedCount", "updatedCount"):
++                cand = data.get(key)
++                if isinstance(cand, (int, float)) and not isinstance(cand, bool):
++                    raw_applied = cand
++                    break
++    normalized = dict(resp)
++    normalized["ok"] = bool(resp.get("ok", False))
++    normalized["output"] = str(resp.get("output") or "")
++    normalized["error"] = str(resp.get("error") or "")
++    normalized["warnings"] = warnings
++    normalized["appliedCount"] = int(raw_applied)
++    return normalized
++
++
+ def _handle_client(conn: socket.socket) -> None:
+     try:
+         chunks = []
+@@ -5955,14 +5968,14 @@
+         _cmd_queue.put((payload, done_event, result_holder))
+ 
+         if not done_event.wait(timeout=120.0):
+-            resp = {"ok": False, "output": "", "error": "Таймаут выполнения в главном потоке Blender."}
++            resp = _normalize_bridge_response({"ok": False, "output": "", "error": "Таймаут выполнения в главном потоке Blender."})
+         else:
+-            resp = result_holder.get("data", {"ok": False, "output": "", "error": "Нет ответа."})
++            resp = _normalize_bridge_response(result_holder.get("data", {"ok": False, "output": "", "error": "Нет ответа."}))
+ 
+         conn.sendall((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
+     except Exception as exc:
+         with contextlib.suppress(Exception):
+-            err_json = json.dumps({"ok": False, "output": "", "error": str(exc)}, ensure_ascii=False) + "\n"
++            err_json = json.dumps(_normalize_bridge_response({"ok": False, "output": "", "error": str(exc)}), ensure_ascii=False) + "\n"
+             conn.sendall(err_json.encode("utf-8"))
+     finally:
+         with contextlib.suppress(Exception):
+diff --git a/Scripts/max_live_listener.py b/Scripts/max_live_listener.py
+--- a/Scripts/max_live_listener.py
++++ b/Scripts/max_live_listener.py
+@@ -3024,6 +3024,32 @@
+             done_event.set()
+ 
+ 
++def _normalize_bridge_response(resp: object) -> dict:
++    if not isinstance(resp, dict):
++        return {"ok": False, "output": "", "error": str(resp), "warnings": [], "appliedCount": 0}
++    data = resp.get("data")
++    warnings = resp.get("warnings")
++    if not isinstance(warnings, list):
++        data_warnings = data.get("warnings") if isinstance(data, dict) else None
++        warnings = list(data_warnings) if isinstance(data_warnings, list) else []
++    raw_applied = resp.get("appliedCount")
++    if not isinstance(raw_applied, (int, float)) or isinstance(raw_applied, bool):
++        raw_applied = 0
++        if isinstance(data, dict):
++            for key in ("appliedCount", "applied_count", "modifiedCount", "updatedCount"):
++                cand = data.get(key)
++                if isinstance(cand, (int, float)) and not isinstance(cand, bool):
++                    raw_applied = cand
++                    break
++    normalized = dict(resp)
++    normalized["ok"] = bool(resp.get("ok", False))
++    normalized["output"] = str(resp.get("output") or "")
++    normalized["error"] = str(resp.get("error") or "")
++    normalized["warnings"] = warnings
++    normalized["appliedCount"] = int(raw_applied)
++    return normalized
++
++
+ def _handle_client(conn: socket.socket) -> None:
+     try:
+         chunks = []
+@@ -3045,14 +3071,15 @@
+         _cmd_queue.put((payload, done_event, result_holder))
+ 
+         if not done_event.wait(timeout=120.0):
+-            resp = {"ok": False, "output": "", "error": "Таймаут выполнения в главном потоке 3ds Max."}
++            resp = _normalize_bridge_response({"ok": False, "output": "", "error": "Таймаут выполнения в главном потоке 3ds Max."})
+         else:
+-            resp = result_holder.get("data", {"ok": False, "output": "", "error": "Нет ответа."})
++            resp = _normalize_bridge_response(result_holder.get("data", {"ok": False, "output": "", "error": "Нет ответа."}))
+ 
+         conn.sendall((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
+     except Exception as exc:
+         with contextlib.suppress(Exception):
+-            conn.sendall((json.dumps({"ok": False, "output": "", "error": str(exc)}, ensure_ascii=False) + "\n").encode("utf-8"))
++            err_json = json.dumps(_normalize_bridge_response({"ok": False, "output": "", "error": str(exc)}), ensure_ascii=False) + "\n"
++            conn.sendall(err_json.encode("utf-8"))
+     finally:
+         with contextlib.suppress(Exception):
+             conn.close()
+diff --git a/Scripts/daz_live_exec.dsa b/Scripts/daz_live_exec.dsa
+--- a/Scripts/daz_live_exec.dsa
++++ b/Scripts/daz_live_exec.dsa
+@@ -4590,9 +4590,45 @@
+             ok: true,
+             output: "",
+             error: "",
++            warnings: [],
++            appliedCount: 0,
+             data: null
+         };
+ 
++        var writeBridgeResult = function (sOutPath, oResultObj) {
++            if (!oResultObj) {
++                oResultObj = { id: "", ok: false, output: "", error: "Empty result", warnings: [], appliedCount: 0, data: null };
++            }
++            var oData = oResultObj.data;
++            oResultObj.ok = Boolean(oResultObj.ok);
++            oResultObj.output = String(oResultObj.output || "");
++            oResultObj.error = String(oResultObj.error || "");
++            if (!oResultObj.warnings || !(oResultObj.warnings instanceof Array)) {
++                if (oData && oData.warnings && (oData.warnings instanceof Array)) {
++                    oResultObj.warnings = oData.warnings.slice(0);
++                } else {
++                    oResultObj.warnings = [];
++                }
++            }
++            if (typeof oResultObj.appliedCount !== "number" || isNaN(oResultObj.appliedCount)) {
++                oResultObj.appliedCount = 0;
++            }
++            if (oResultObj.appliedCount === 0 && oData) {
++                if (typeof oData.appliedCount === "number" && !isNaN(oData.appliedCount)) {
++                    oResultObj.appliedCount = Math.floor(oData.appliedCount);
++                } else if (typeof oData.applied_count === "number" && !isNaN(oData.applied_count)) {
++                    oResultObj.appliedCount = Math.floor(oData.applied_count);
++                } else if (typeof oData.modifiedCount === "number" && !isNaN(oData.modifiedCount)) {
++                    oResultObj.appliedCount = Math.floor(oData.modifiedCount);
++                } else if (typeof oData.updatedCount === "number" && !isNaN(oData.updatedCount)) {
++                    oResultObj.appliedCount = Math.floor(oData.updatedCount);
++                } else if (typeof oData.matchedSurfacesCount === "number" && !isNaN(oData.matchedSurfacesCount)) {
++                    oResultObj.appliedCount = Math.floor(oData.matchedSurfacesCount);
++                }
++            }
++            writeJsonFile(sOutPath, oResultObj);
++        };
++
+         var hubPrint = function (msg) {
+             aLogs.push(String(msg));
+             print("[DAZ Live] " + String(msg));
+@@ -4611,7 +4647,7 @@
+                 oRes.ok = false;
+                 oRes.error = String(errInspect);
+             }
+-            writeJsonFile(sBridgeDir + "/daz_result.json", oRes);
++            writeBridgeResult(sBridgeDir + "/daz_result.json", oRes);
+             return true;
+         }
+ 
+@@ -4629,7 +4665,7 @@
+                 oRes.ok = false;
+                 oRes.error = String(errMorphSearch);
+             }
+-            writeJsonFile(sBridgeDir + "/daz_result.json", oRes);
++            writeBridgeResult(sBridgeDir + "/daz_result.json", oRes);
+             return true;
+         }
+ 
+@@ -4647,7 +4683,7 @@
+                 oRes.ok = false;
+                 oRes.error = String(errActiveMorphs);
+             }
+-            writeJsonFile(sBridgeDir + "/daz_result.json", oRes);
++            writeBridgeResult(sBridgeDir + "/daz_result.json", oRes);
+             return true;
+         }
+ 
+@@ -4660,7 +4696,7 @@
+                 oRes.ok = false;
+                 oRes.error = String(errSearch);
+             }
+-            writeJsonFile(sBridgeDir + "/daz_result.json", oRes);
++            writeBridgeResult(sBridgeDir + "/daz_result.json", oRes);
+             return true;
+         }
+ 
+@@ -4673,7 +4709,7 @@
+                 oRes.ok = false;
+                 oRes.error = String(errQa);
+             }
+-            writeJsonFile(sBridgeDir + "/daz_result.json", oRes);
++            writeBridgeResult(sBridgeDir + "/daz_result.json", oRes);
+             return true;
+         }
+ 
+@@ -4686,7 +4722,7 @@
+                 oRes.ok = false;
+                 oRes.error = String(errSpatial);
+             }
+-            writeJsonFile(sBridgeDir + "/daz_result.json", oRes);
++            writeBridgeResult(sBridgeDir + "/daz_result.json", oRes);
+             return true;
+         }
+ 
+@@ -4701,7 +4737,7 @@
+                 oRes.ok = false;
+                 oRes.error = String(errVal);
+             }
+-            writeJsonFile(sBridgeDir + "/daz_result.json", oRes);
++            writeBridgeResult(sBridgeDir + "/daz_result.json", oRes);
+             return true;
+         }
+ 
+@@ -4716,7 +4752,7 @@
+                 oRes.ok = false;
+                 oRes.error = String(errDetectGen);
+             }
+-            writeJsonFile(sBridgeDir + "/daz_result.json", oRes);
++            writeBridgeResult(sBridgeDir + "/daz_result.json", oRes);
+             return true;
+         }
+ 
+@@ -4729,7 +4765,7 @@
+                 oRes.ok = false;
+                 oRes.error = String(errExtractMats);
+             }
+-            writeJsonFile(sBridgeDir + "/daz_result.json", oRes);
++            writeBridgeResult(sBridgeDir + "/daz_result.json", oRes);
+             return true;
+         }
+ 
+@@ -4744,7 +4780,7 @@
+                     oRes.ok = false;
+                     oRes.error = String(errWardrobeRead);
+                 }
+-                writeJsonFile(sBridgeDir + "/daz_result.json", oRes);
++                writeBridgeResult(sBridgeDir + "/daz_result.json", oRes);
+                 return true;
+             }
+ 
+@@ -4760,7 +4796,7 @@
+                 oRes.output = aLogs.join("\n");
+                 oRes.error = String(errWardrobeMut);
+             }
+-            writeJsonFile(sBridgeDir + "/daz_result.json", oRes);
++            writeBridgeResult(sBridgeDir + "/daz_result.json", oRes);
+             return true;
+         }
+ 
+@@ -4775,7 +4811,7 @@
+                     oRes.ok = false;
+                     oRes.error = String(errMatList);
+                 }
+-                writeJsonFile(sBridgeDir + "/daz_result.json", oRes);
++                writeBridgeResult(sBridgeDir + "/daz_result.json", oRes);
+                 return true;
+             }
+ 
+@@ -4791,7 +4827,7 @@
+                 oRes.output = aLogs.join("\n");
+                 oRes.error = String(errMatMut);
+             }
+-            writeJsonFile(sBridgeDir + "/daz_result.json", oRes);
++            writeBridgeResult(sBridgeDir + "/daz_result.json", oRes);
+             return true;
+         }
+ 
+@@ -4804,7 +4840,7 @@
+                 oRes.ok = false;
+                 oRes.error = String(errCapPose);
+             }
+-            writeJsonFile(sBridgeDir + "/daz_result.json", oRes);
++            writeBridgeResult(sBridgeDir + "/daz_result.json", oRes);
+             return true;
+         }
+ 
+@@ -4839,14 +4875,14 @@
+                 oRes.output = aLogs.join("\n");
+                 oRes.error = String(errAtomic);
+             }
+-            writeJsonFile(sBridgeDir + "/daz_result.json", oRes);
++            writeBridgeResult(sBridgeDir + "/daz_result.json", oRes);
+             return true;
+         }
+ 
+         if (!oPayload.code) {
+             oRes.ok = false;
+             oRes.error = "Пустой код команды (action=" + sAction + ").";
+-            writeJsonFile(sBridgeDir + "/daz_result.json", oRes);
++            writeBridgeResult(sBridgeDir + "/daz_result.json", oRes);
+             return true;
+         }
+ 
+@@ -4869,7 +4905,7 @@
+             oRes.error = String(err);
+         }
+ 
+-        writeJsonFile(sBridgeDir + "/daz_result.json", oRes);
++        writeBridgeResult(sBridgeDir + "/daz_result.json", oRes);
+         return true;
+     }
+ 
+diff --git a/Scripts/UnityLiveBridge.cs b/Scripts/UnityLiveBridge.cs
+--- a/Scripts/UnityLiveBridge.cs
++++ b/Scripts/UnityLiveBridge.cs
+@@ -2555,12 +2555,20 @@
+             return dict.TryGetValue(key, out var v) && v != null ? v.ToString() : fallback;
+         }
+ 
+-        private static string BuildResponse(bool ok, string output, string error, string dataJson = "null")
++        private static string BuildResponse(
++            bool ok,
++            string output,
++            string error,
++            string dataJson = "null",
++            IEnumerable<string> warnings = null,
++            int appliedCount = 0)
+         {
+             return "{"
+                 + "\"ok\":" + (ok ? "true" : "false") + ","
+                 + "\"output\":" + JsonEscape(output ?? "") + ","
+                 + "\"error\":" + JsonEscape(error ?? "") + ","
++                + "\"warnings\":" + (warnings != null ? JsonStringArray(warnings) : "[]") + ","
++                + "\"appliedCount\":" + appliedCount.ToString(System.Globalization.CultureInfo.InvariantCulture) + ","
+                 + "\"data\":" + (string.IsNullOrEmpty(dataJson) ? "null" : dataJson)
+                 + "}";
+         }
+diff --git a/Universal3DHub/Universal3DHub/Services/LiveBridgeService.cs b/Universal3DHub/Universal3DHub/Services/LiveBridgeService.cs
+--- a/Universal3DHub/Universal3DHub/Services/LiveBridgeService.cs
++++ b/Universal3DHub/Universal3DHub/Services/LiveBridgeService.cs
+@@ -600,17 +600,6 @@
+         return payload;
+     }
+ 
+-    public Task<LiveExecutionResult> ExecuteDazWardrobeActionAsync(
+-        string subAction,
+-        AppSettings settings,
+-        IReadOnlyDictionary<string, object?>? parameters = null,
+-        CancellationToken ct = default,
+-        int timeoutSeconds = 60)
+-    {
+-        var payload = BuildDazWardrobePayload(subAction, parameters);
+-        return SendDazBridgePayloadAsync(payload, settings, timeoutSeconds, ct);
+-    }
+-
+     public static Dictionary<string, object?> BuildDazMaterialSwapPayload(
+         IReadOnlyDictionary<string, object?>? parameters = null)
+     {
+@@ -645,16 +634,6 @@
+         return payload;
+     }
+ 
+-    public Task<LiveExecutionResult> ExecuteDazPoseAnimateAsync(
+-        AppSettings settings,
+-        IReadOnlyDictionary<string, object?>? parameters = null,
+-        CancellationToken ct = default,
+-        int timeoutSeconds = 60)
+-    {
+-        var payload = BuildDazPoseAnimatePayload(parameters);
+-        return SendDazBridgePayloadAsync(payload, settings, timeoutSeconds, ct);
+-    }
+-
+     public static Dictionary<string, object?> BuildBlenderFitLayersPayload(
+         IReadOnlyDictionary<string, object?>? parameters = null)
+     {
+@@ -689,28 +668,6 @@
+         return payload;
+     }
+ 
+-    public Task<LiveExecutionResult> ExecuteBlenderFitLayersAsync(
+-        AppSettings settings,
+-        IReadOnlyDictionary<string, object?>? parameters = null,
+-        CancellationToken ct = default,
+-        int timeoutMs = 120000,
+-        BlenderHeadlessContext? headlessContext = null)
+-    {
+-        var payload = BuildBlenderFitLayersPayload(parameters);
+-        return ExecuteBlenderStructuredActionAsync(payload, settings, ct, timeoutMs, headlessContext);
+-    }
+-
+-    public Task<LiveExecutionResult> ExecuteBlenderRigidBoneAttachAsync(
+-        AppSettings settings,
+-        IReadOnlyDictionary<string, object?>? parameters = null,
+-        CancellationToken ct = default,
+-        int timeoutMs = 60000,
+-        BlenderHeadlessContext? headlessContext = null)
+-    {
+-        var payload = BuildBlenderRigidBoneAttachPayload(parameters);
+-        return ExecuteBlenderStructuredActionAsync(payload, settings, ct, timeoutMs, headlessContext);
+-    }
+-
+     public static Dictionary<string, object?> BuildConvertGenesisPayload(
+         IReadOnlyDictionary<string, object?>? parameters = null,
+         string? boneMappingPath = null)
+@@ -732,17 +689,6 @@
+         return payload;
+     }
+ 
+-    public Task<LiveExecutionResult> ExecuteBlenderConvertGenesisAsync(
+-        AppSettings settings,
+-        IReadOnlyDictionary<string, object?>? parameters = null,
+-        CancellationToken ct = default,
+-        int timeoutMs = 120000,
+-        BlenderHeadlessContext? headlessContext = null)
+-    {
+-        var payload = BuildConvertGenesisPayload(parameters, settings.BoneMappingFilePath);
+-        return ExecuteBlenderStructuredActionAsync(payload, settings, ct, timeoutMs, headlessContext);
+-    }
+-
+     public static Dictionary<string, object?> BuildAssembleHybridCreaturePayload(
+         IReadOnlyDictionary<string, object?>? parameters = null)
+     {
+@@ -832,17 +778,6 @@
+         return payload;
+     }
+ 
+-    public Task<LiveExecutionResult> ExecuteBlenderPoseAnimateAsync(
+-        AppSettings settings,
+-        IReadOnlyDictionary<string, object?>? parameters = null,
+-        CancellationToken ct = default,
+-        int timeoutMs = 120000,
+-        BlenderHeadlessContext? headlessContext = null)
+-    {
+-        var payload = BuildBlenderPoseAnimatePayload(parameters);
+-        return ExecuteBlenderStructuredActionAsync(payload, settings, ct, timeoutMs, headlessContext);
+-    }
+-
+     public static Dictionary<string, object?> BuildInspectSceneSpatialPayload(
+         IReadOnlyDictionary<string, object?>? parameters = null)
+     {

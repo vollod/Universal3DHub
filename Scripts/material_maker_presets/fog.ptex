@@ -1,0 +1,203 @@
+{
+  "connections": [
+    {
+      "from": "pattern_base",
+      "from_port": 0,
+      "to": "colorize_albedo",
+      "to_port": 0
+    },
+    {
+      "from": "colorize_albedo",
+      "from_port": 0,
+      "to": "Material",
+      "to_port": 0
+    },
+    {
+      "from": "pattern_base",
+      "from_port": 0,
+      "to": "normal_from_height",
+      "to_port": 0
+    },
+    {
+      "from": "normal_from_height",
+      "from_port": 0,
+      "to": "Material",
+      "to_port": 4
+    },
+    {
+      "from": "roughness_uniform",
+      "from_port": 0,
+      "to": "Material",
+      "to_port": 2
+    },
+    {
+      "from": "metallic_uniform",
+      "from_port": 0,
+      "to": "Material",
+      "to_port": 1
+    },
+    {
+      "from": "pattern_base",
+      "from_port": 0,
+      "to": "Material",
+      "to_port": 6
+    },
+    {
+      "from": "alpha_uniform",
+      "from_port": 0,
+      "to": "Material",
+      "to_port": 5
+    }
+  ],
+  "label": "Fog",
+  "longdesc": "Base PBR atmospheric fog gradient with low-frequency density.",
+  "name": "fog",
+  "node_position": {
+    "x": 0,
+    "y": 0
+  },
+  "nodes": [
+    {
+      "name": "Material",
+      "node_position": {
+        "x": 380,
+        "y": 0
+      },
+      "parameters": {
+        "albedo_color": {
+          "type": "Color",
+          "r": 0.76,
+          "g": 0.82,
+          "b": 0.88,
+          "a": 0.1
+        },
+        "albedo_tex": null,
+        "ao": 1.0,
+        "depth_scale": 0.5,
+        "emission_energy": 0.0,
+        "flags_transparent": true,
+        "metallic": 0.0,
+        "normal": 0.0,
+        "roughness": 1.0,
+        "size": 11,
+        "sss": 0.0
+      },
+      "seed": 110,
+      "type": "material"
+    },
+    {
+      "name": "pattern_base",
+      "node_position": {
+        "x": -220,
+        "y": -40
+      },
+      "parameters": {
+        "iterations": 4,
+        "persistence": 0.5,
+        "scale_x": 2,
+        "scale_y": 2
+      },
+      "seed": 110,
+      "type": "perlin"
+    },
+    {
+      "name": "colorize_albedo",
+      "node_position": {
+        "x": 80,
+        "y": -140
+      },
+      "parameters": {
+        "gradient": {
+          "interpolation": 1,
+          "points": [
+            {
+              "a": 0.1,
+              "b": 0.88,
+              "g": 0.82,
+              "pos": 0.0,
+              "r": 0.76
+            },
+            {
+              "a": 0.55,
+              "b": 0.99,
+              "g": 0.97,
+              "pos": 1.0,
+              "r": 0.95
+            }
+          ],
+          "type": "Gradient"
+        }
+      },
+      "seed": 110,
+      "type": "colorize"
+    },
+    {
+      "name": "normal_from_height",
+      "node_position": {
+        "x": 80,
+        "y": 40
+      },
+      "parameters": {
+        "buffer": 1,
+        "param2": 0,
+        "size": 10,
+        "strength": 0.0
+      },
+      "seed": 110,
+      "type": "normal_map2"
+    },
+    {
+      "name": "roughness_uniform",
+      "node_position": {
+        "x": 80,
+        "y": 180
+      },
+      "parameters": {
+        "value": 1.0
+      },
+      "seed": 110,
+      "type": "uniform_greyscale"
+    },
+    {
+      "name": "metallic_uniform",
+      "node_position": {
+        "x": 80,
+        "y": 260
+      },
+      "parameters": {
+        "value": 0.0
+      },
+      "seed": 110,
+      "type": "uniform_greyscale"
+    },
+    {
+      "name": "alpha_uniform",
+      "node_position": {
+        "x": 80,
+        "y": 340
+      },
+      "parameters": {
+        "value": 0.28
+      },
+      "seed": 110,
+      "type": "uniform_greyscale"
+    }
+  ],
+  "parameters": {
+    "albedo_color": {
+      "type": "Color",
+      "r": 0.76,
+      "g": 0.82,
+      "b": 0.88,
+      "a": 0.1
+    },
+    "roughness": 1.0,
+    "metallic": 0.0,
+    "normal_strength": 0.0,
+    "scale": 2.0,
+    "opacity": 0.28,
+    "seed": 110
+  },
+  "shortdesc": "Volumetric soft fog sheet",
+  "type": "graph"
+}

@@ -1,0 +1,3 @@
+src/utils/projectFiles.ts
+README.md
+AGENTS.md

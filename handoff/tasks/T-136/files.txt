@@ -1,0 +1,7 @@
+tools/verify.ps1
+tools/verify.cmd
+Scripts/blender_live_addon.py
+Scripts/max_live_listener.py
+Scripts/daz_live_exec.dsa
+Scripts/UnityLiveBridge.cs
+Universal3DHub/Universal3DHub/Services/LiveBridgeService.cs
