@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -51,7 +52,8 @@ public sealed class GenerativeTextureService
         GenerativeTextureRequest request,
         AppSettings settings,
         Action<string>? log = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Action<I23dProgressUpdate>? onProgress = null)
     {
         if (string.IsNullOrWhiteSpace(request.Prompt))
         {
@@ -93,13 +95,20 @@ public sealed class GenerativeTextureService
 
         var diffusePath = Path.Combine(outputDir, $"{safeAsset}_diffuse.png");
         log?.Invoke($"[SD/{backend}] Генерация Diffuse '{safeAsset}' ({width}x{height}, steps={steps}, tiling={request.SeamlessTiling})...");
+        onProgress?.Invoke(new I23dProgressUpdate
+        {
+            Phase = "sd_start",
+            Percent = 5.0,
+            NodeName = backend.ToUpperInvariant(),
+            Message = $"[{backend}] Подготовка генерации текстуры '{safeAsset}' ({width}x{height}, steps={steps})..."
+        });
 
         byte[] rawDiffuseBytes;
         try
         {
             rawDiffuseBytes = backend == "comfyui"
-                ? await GenerateViaComfyUiAsync(baseUrl, request, width, height, steps, ct).ConfigureAwait(false)
-                : await GenerateViaA1111Async(baseUrl, request, width, height, steps, ct).ConfigureAwait(false);
+                ? await GenerateViaComfyUiAsync(baseUrl, request, width, height, steps, ct, onProgress).ConfigureAwait(false)
+                : await GenerateViaA1111Async(baseUrl, request, width, height, steps, ct, onProgress).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -110,6 +119,13 @@ public sealed class GenerativeTextureService
                 Error = $"Ошибка генерации в локальном {backend} ({baseUrl}): {ex.Message}"
             };
         }
+
+        onProgress?.Invoke(new I23dProgressUpdate
+        {
+            Phase = "sd_pbr",
+            Percent = 92.0,
+            Message = $"Сохранение Diffuse и построение PBR-карт ({safeAsset})..."
+        });
 
         // Сохраняем нормализованный PNG
         SaveNormalizedPngBytes(rawDiffuseBytes, diffusePath);
@@ -138,6 +154,12 @@ public sealed class GenerativeTextureService
         if (aoPath is not null) mapEntries.Add((PbrMapKind.Ao, aoPath));
 
         var report = ValidatePbrTextureSet(mapEntries);
+        onProgress?.Invoke(new I23dProgressUpdate
+        {
+            Phase = "done",
+            Percent = 100.0,
+            Message = report.Passed ? $"Текстуры готовы: {safeAsset}" : report.Summary
+        });
         return new GenerativeTextureResult
         {
             Ok = report.Passed,
@@ -159,7 +181,8 @@ public sealed class GenerativeTextureService
         int width,
         int height,
         int steps,
-        CancellationToken ct)
+        CancellationToken ct,
+        Action<I23dProgressUpdate>? onProgress = null)
     {
         var promptText = request.SeamlessTiling && !request.Prompt.Contains("seamless", StringComparison.OrdinalIgnoreCase)
             ? $"{request.Prompt}, seamless tileable texture, pbr flat lighting"
@@ -179,17 +202,36 @@ public sealed class GenerativeTextureService
             ["n_iter"] = 1
         };
 
-        var json = JsonSerializer.Serialize(payload);
-        using var reqMsg = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/sdapi/v1/txt2img")
+        using var pollCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task? pollTask = null;
+        if (onProgress is not null)
         {
-            Content = new StringContent(json, Encoding.UTF8, "application/json")
-        };
+            pollTask = PollA1111ProgressLoopAsync(baseUrl, steps, onProgress, pollCts.Token);
+        }
 
-        using var res = await _httpClient.SendAsync(reqMsg, ct).ConfigureAwait(false);
-        var body = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        if (!res.IsSuccessStatusCode)
+        string body;
+        try
         {
-            throw new InvalidOperationException($"HTTP {(int)res.StatusCode}: {body}");
+            var json = JsonSerializer.Serialize(payload);
+            using var reqMsg = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/sdapi/v1/txt2img")
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json")
+            };
+
+            using var res = await _httpClient.SendAsync(reqMsg, ct).ConfigureAwait(false);
+            body = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (!res.IsSuccessStatusCode)
+            {
+                throw new InvalidOperationException($"HTTP {(int)res.StatusCode}: {body}");
+            }
+        }
+        finally
+        {
+            pollCts.Cancel();
+            if (pollTask is not null)
+            {
+                try { await pollTask.ConfigureAwait(false); } catch { /* ignore */ }
+            }
         }
 
         using var doc = JsonDocument.Parse(body);
@@ -208,13 +250,53 @@ public sealed class GenerativeTextureService
         return Convert.FromBase64String(b64);
     }
 
+    private async Task PollA1111ProgressLoopAsync(
+        string baseUrl,
+        int defaultSteps,
+        Action<I23dProgressUpdate> onProgress,
+        CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                await Task.Delay(500, ct).ConfigureAwait(false);
+                using var res = await _httpClient.GetAsync($"{baseUrl}/sdapi/v1/progress?skip_current_image=true", ct).ConfigureAwait(false);
+                if (!res.IsSuccessStatusCode) continue;
+                var json = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                using var doc = JsonDocument.Parse(json);
+                var frac = doc.RootElement.TryGetProperty("progress", out var p) && p.TryGetDouble(out var pv) ? pv : 0.0;
+                var state = doc.RootElement.TryGetProperty("state", out var st) ? st : default;
+                var step = state.ValueKind == JsonValueKind.Object && state.TryGetProperty("sampling_step", out var ss) && ss.TryGetInt32(out var ssv) ? ssv : 0;
+                var total = state.ValueKind == JsonValueKind.Object && state.TryGetProperty("sampling_steps", out var stot) && stot.TryGetInt32(out var stv) && stv > 0 ? stv : defaultSteps;
+                var pct = Math.Clamp(10.0 + frac * 80.0, 10.0, 90.0);
+                onProgress(new I23dProgressUpdate
+                {
+                    Phase = "a1111_step",
+                    Percent = pct,
+                    NodeName = "A1111",
+                    Step = step > 0 ? step : null,
+                    MaxSteps = total,
+                    Message = step > 0
+                        ? $"A1111: рендер текстуры — шаг {step}/{total}"
+                        : $"A1111: рендер текстуры ({Math.Round(frac * 100):0}%)"
+                });
+            }
+        }
+        catch
+        {
+            // Фоновый опрос прогресса никогда не должен срывать генерацию.
+        }
+    }
+
     private async Task<byte[]> GenerateViaComfyUiAsync(
         string baseUrl,
         GenerativeTextureRequest request,
         int width,
         int height,
         int steps,
-        CancellationToken ct)
+        CancellationToken ct,
+        Action<I23dProgressUpdate>? onProgress = null)
     {
         var checkpoint = string.IsNullOrWhiteSpace(request.CheckpointOrWorkflow)
             ? "flux1-dev-fp8.safetensors"
@@ -300,6 +382,31 @@ public sealed class GenerativeTextureService
             ["client_id"] = clientId
         });
 
+        using var wsCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        ClientWebSocket? ws = null;
+        if (onProgress is not null && Uri.TryCreate(baseUrl, UriKind.Absolute, out var httpUri))
+        {
+            try
+            {
+                var wsScheme = httpUri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) ? "wss" : "ws";
+                var wsUri = new UriBuilder(httpUri)
+                {
+                    Scheme = wsScheme,
+                    Path = $"{httpUri.AbsolutePath.TrimEnd('/')}/ws",
+                    Query = $"clientId={Uri.EscapeDataString(clientId)}"
+                }.Uri;
+                ws = new ClientWebSocket();
+                using var connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                connectTimeout.CancelAfter(TimeSpan.FromSeconds(2));
+                await ws.ConnectAsync(wsUri, connectTimeout.Token).ConfigureAwait(false);
+            }
+            catch
+            {
+                ws?.Dispose();
+                ws = null;
+            }
+        }
+
         using var submitReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/prompt")
         {
             Content = new StringContent(submitBody, Encoding.UTF8, "application/json")
@@ -308,6 +415,7 @@ public sealed class GenerativeTextureService
         var submitText = await submitRes.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         if (!submitRes.IsSuccessStatusCode)
         {
+            ws?.Dispose();
             throw new InvalidOperationException($"ComfyUI /prompt HTTP {(int)submitRes.StatusCode}: {submitText}");
         }
 
@@ -317,47 +425,66 @@ public sealed class GenerativeTextureService
             : null;
         if (string.IsNullOrWhiteSpace(promptId))
         {
+            ws?.Dispose();
             throw new InvalidOperationException("ComfyUI не вернул prompt_id.");
+        }
+
+        Task? wsReaderTask = null;
+        if (ws is not null && onProgress is not null)
+        {
+            wsReaderTask = ReadComfyUiTextureWsAsync(ws, promptId, workflow, onProgress, wsCts.Token);
         }
 
         string? outFile = null;
         string outSubfolder = string.Empty;
         string outType = "output";
 
-        for (var attempt = 0; attempt < 90; attempt++)
+        try
         {
-            ct.ThrowIfCancellationRequested();
-            using var histRes = await _httpClient.GetAsync($"{baseUrl}/history/{Uri.EscapeDataString(promptId)}", ct).ConfigureAwait(false);
-            if (histRes.IsSuccessStatusCode)
+            for (var attempt = 0; attempt < 90; attempt++)
             {
-                var histText = await histRes.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                using var histDoc = JsonDocument.Parse(histText);
-                if (histDoc.RootElement.TryGetProperty(promptId, out var jobObj)
-                    && jobObj.TryGetProperty("outputs", out var outputs)
-                    && outputs.ValueKind == JsonValueKind.Object)
+                ct.ThrowIfCancellationRequested();
+                using var histRes = await _httpClient.GetAsync($"{baseUrl}/history/{Uri.EscapeDataString(promptId)}", ct).ConfigureAwait(false);
+                if (histRes.IsSuccessStatusCode)
                 {
-                    foreach (var nodeProp in outputs.EnumerateObject())
+                    var histText = await histRes.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    using var histDoc = JsonDocument.Parse(histText);
+                    if (histDoc.RootElement.TryGetProperty(promptId, out var jobObj)
+                        && jobObj.TryGetProperty("outputs", out var outputs)
+                        && outputs.ValueKind == JsonValueKind.Object)
                     {
-                        if (nodeProp.Value.TryGetProperty("images", out var imgs)
-                            && imgs.ValueKind == JsonValueKind.Array
-                            && imgs.GetArrayLength() > 0)
+                        foreach (var nodeProp in outputs.EnumerateObject())
                         {
-                            var first = imgs[0];
-                            outFile = first.TryGetProperty("filename", out var fn) ? fn.GetString() : null;
-                            outSubfolder = first.TryGetProperty("subfolder", out var sf) ? sf.GetString() ?? string.Empty : string.Empty;
-                            outType = first.TryGetProperty("type", out var tp) ? tp.GetString() ?? "output" : "output";
+                            if (nodeProp.Value.TryGetProperty("images", out var imgs)
+                                && imgs.ValueKind == JsonValueKind.Array
+                                && imgs.GetArrayLength() > 0)
+                            {
+                                var first = imgs[0];
+                                outFile = first.TryGetProperty("filename", out var fn) ? fn.GetString() : null;
+                                outSubfolder = first.TryGetProperty("subfolder", out var sf) ? sf.GetString() ?? string.Empty : string.Empty;
+                                outType = first.TryGetProperty("type", out var tp) ? tp.GetString() ?? "output" : "output";
+                                break;
+                            }
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(outFile))
+                        {
                             break;
                         }
                     }
-
-                    if (!string.IsNullOrWhiteSpace(outFile))
-                    {
-                        break;
-                    }
                 }
-            }
 
-            await Task.Delay(300, ct).ConfigureAwait(false);
+                await Task.Delay(300, ct).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            wsCts.Cancel();
+            if (wsReaderTask is not null)
+            {
+                try { await wsReaderTask.ConfigureAwait(false); } catch { /* ignore */ }
+            }
+            ws?.Dispose();
         }
 
         if (string.IsNullOrWhiteSpace(outFile))
@@ -373,6 +500,85 @@ public sealed class GenerativeTextureService
         }
 
         return await viewRes.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+    }
+
+    private static async Task ReadComfyUiTextureWsAsync(
+        ClientWebSocket ws,
+        string promptId,
+        Dictionary<string, object?> workflow,
+        Action<I23dProgressUpdate> onProgress,
+        CancellationToken ct)
+    {
+        var buffer = new byte[16384];
+        var currentNode = "ComfyUI";
+        try
+        {
+            while (!ct.IsCancellationRequested && ws.State == WebSocketState.Open)
+            {
+                using var ms = new MemoryStream();
+                WebSocketReceiveResult result;
+                do
+                {
+                    result = await ws.ReceiveAsync(buffer, ct).ConfigureAwait(false);
+                    if (result.MessageType == WebSocketMessageType.Close) return;
+                    if (result.MessageType == WebSocketMessageType.Text && result.Count > 0)
+                    {
+                        ms.Write(buffer, 0, result.Count);
+                    }
+                } while (!result.EndOfMessage);
+
+                if (result.MessageType != WebSocketMessageType.Text || ms.Length == 0) continue;
+                using var doc = JsonDocument.Parse(ms.ToArray());
+                var root = doc.RootElement;
+                var type = root.TryGetProperty("type", out var tp) ? tp.GetString() : null;
+                if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object) continue;
+                if (data.TryGetProperty("prompt_id", out var pid) && !string.Equals(pid.GetString(), promptId, StringComparison.Ordinal))
+                    continue;
+
+                if (type == "executing" && data.TryGetProperty("node", out var nodeProp))
+                {
+                    var nid = nodeProp.ValueKind == JsonValueKind.String ? nodeProp.GetString() : null;
+                    if (string.IsNullOrWhiteSpace(nid)) return;
+                    if (workflow.TryGetValue(nid, out var nodeObj)
+                        && nodeObj is Dictionary<string, object?> nodeDict
+                        && nodeDict.TryGetValue("class_type", out var ctObj))
+                    {
+                        currentNode = ctObj?.ToString() ?? nid;
+                    }
+                    else
+                    {
+                        currentNode = $"Node {nid}";
+                    }
+                    onProgress(new I23dProgressUpdate
+                    {
+                        Phase = "comfyui_node",
+                        Percent = 15.0,
+                        NodeId = nid,
+                        NodeName = currentNode,
+                        Message = $"ComfyUI (текстура): {currentNode}"
+                    });
+                }
+                else if (type == "progress"
+                         && data.TryGetProperty("value", out var vProp) && vProp.TryGetInt32(out var val)
+                         && data.TryGetProperty("max", out var mProp) && mProp.TryGetInt32(out var mx) && mx > 0)
+                {
+                    var pct = Math.Clamp(15.0 + ((double)val / mx) * 75.0, 15.0, 90.0);
+                    onProgress(new I23dProgressUpdate
+                    {
+                        Phase = "comfyui_step",
+                        Percent = pct,
+                        NodeName = currentNode,
+                        Step = val,
+                        MaxSteps = mx,
+                        Message = $"ComfyUI (текстура): {currentNode} — шаг {val}/{mx}"
+                    });
+                }
+            }
+        }
+        catch
+        {
+            // Ошибки телеметрии WS не должны ломать генерацию текстуры.
+        }
     }
 
     public static (string NormalPath, string RoughnessPath, string MetallicPath, string AoPath) SynthesizeCompanionPbrMaps(

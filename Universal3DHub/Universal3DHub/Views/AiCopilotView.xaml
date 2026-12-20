@@ -13,6 +13,7 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
         <!-- Панель выбора единственного активного Агента-Помощника (1 из 4) и базы Docs -->
@@ -423,7 +424,8 @@
                 <ComboBox ItemsSource="{Binding I23dQualityOptions}" SelectedItem="{Binding I23dQuality}" FontSize="10.5" MinWidth="68" Margin="0,2,4,2" ToolTip="Качество (draft / final / best)" />
                 <TextBlock Text="Seed:" FontSize="10.5" Foreground="{DynamicResource MutedTextBrush}" VerticalAlignment="Center" Margin="2,2,3,2" />
                 <TextBox Text="{Binding I23dSeedCount, UpdateSourceTrigger=PropertyChanged}" Width="30" FontSize="10.5" HorizontalContentAlignment="Center" Padding="2,1" Margin="0,2,6,2" ToolTip="Количество seed в пакете (1–8)" />
-                <CheckBox Content="В 3ds Max" IsChecked="{Binding I23dDirectImportTo3dsMax}" FontSize="10.5" Foreground="{DynamicResource BodyTextBrush}" VerticalAlignment="Center" Margin="0,2,8,2" ToolTip="Прямой импорт готового ассета в 3ds Max (import_reconstructed_asset)" />
+                <TextBlock Text="Куда:" FontSize="10.5" Foreground="{DynamicResource MutedTextBrush}" VerticalAlignment="Center" Margin="2,2,3,2" />
+                <ComboBox ItemsSource="{Binding I23dImportTargetOptions}" DisplayMemberPath="Label" SelectedValuePath="Kind" SelectedValue="{Binding I23dImportTarget, Mode=TwoWay}" FontSize="10.5" MinWidth="126" Margin="0,2,8,2" ToolTip="Куда вставлять готовый 3D-ассет (по умолчанию — Blender; «Только файл (.glb)» сохраняет файл на диск без запуска 3D-редакторов)" />
                 <ComboBox ItemsSource="{Binding AvailableComfyUiWorkflowPresets}" SelectedItem="{Binding ComfyUiWorkflowPreset}" FontSize="10.5" MinWidth="150" MaxWidth="220" Margin="0,2,2,2" ToolTip="Пресет графа ComfyUI (Scripts/comfyui_*.json)" />
                 <Button Content="↻" Command="{Binding RefreshComfyUiPresetsCommand}" FontSize="10.5" Padding="5,2" Margin="0,2,4,2" ToolTip="Пересканировать пресеты Scripts/comfyui_*.json" />
                 <ComboBox ItemsSource="{Binding AvailableComfyUiModels}" Text="{Binding ComfyUiModelName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" IsTextSearchEnabled="False" StaysOpenOnEdit="True" FontSize="10.5" MinWidth="260" Margin="0,2,6,2" ToolTip=" Имя 3D-модели ComfyUI для подстановки в __MODEL__" />
@@ -450,8 +452,66 @@
             </Grid>
         </Border>
 
+        <!-- Живой прогресс рендера / ComfyUI / генерации текстур -->
+        <Border Grid.Row="6"
+                Visibility="{Binding IsRenderProgressVisible, Converter={StaticResource BoolToVis}}"
+                Background="{DynamicResource UserBubbleBgBrush}"
+                BorderBrush="{DynamicResource UserBubbleBorderBrush}"
+                BorderThickness="0,1,0,0"
+                Padding="10,6">
+            <StackPanel>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0"
+                               Text="{Binding RenderProgressTitle}"
+                               FontSize="11.5"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource UserBubbleTextBrush}"
+                               TextTrimming="CharacterEllipsis"
+                               VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1"
+                               Text="{Binding RenderProgressPercent, StringFormat='{}{0:0}%'}"
+                               FontFamily="Consolas"
+                               FontSize="11.5"
+                               FontWeight="Bold"
+                               Foreground="{DynamicResource PrimaryTextBrush}"
+                               Margin="8,0,8,0"
+                               VerticalAlignment="Center" />
+                    <Button Grid.Column="2"
+                            Content="Стоп"
+                            Command="{Binding StopGenerationCommand}"
+                            Background="#DC2626"
+                            Foreground="#FFFFFF"
+                            BorderBrush="#DC2626"
+                            FontSize="10.5"
+                            FontWeight="SemiBold"
+                            Padding="8,2"
+                            ToolTip="Остановить текущий рендер / генерацию" />
+                </Grid>
+                <ProgressBar Minimum="0"
+                             Maximum="100"
+                             Value="{Binding RenderProgressPercent, Mode=OneWay}"
+                             IsIndeterminate="{Binding IsRenderProgressIndeterminate, Mode=OneWay}"
+                             Height="8"
+                             Foreground="#2563EB"
+                             Background="{DynamicResource BorderBrushToken}"
+                             BorderThickness="0"
+                             Margin="0,5,0,4" />
+                <TextBlock Text="{Binding RenderProgressDetail}"
+                           FontFamily="Consolas"
+                           FontSize="10.5"
+                           Foreground="{DynamicResource BodyTextBrush}"
+                           TextTrimming="CharacterEllipsis"
+                           ToolTip="{Binding RenderProgressDetail}" />
+            </StackPanel>
+        </Border>
+
         <!-- Поле ввода и кнопки отправки / скриншота -->
-        <Border Grid.Row="6" Background="{DynamicResource CardBgBrush}" BorderBrush="{DynamicResource BorderBrushToken}" BorderThickness="0,1,0,0" Padding="10">
+        <Border Grid.Row="7" Background="{DynamicResource CardBgBrush}" BorderBrush="{DynamicResource BorderBrushToken}" BorderThickness="0,1,0,0" Padding="10">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />

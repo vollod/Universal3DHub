@@ -1,2 +1,0 @@
-Universal3DHub/Universal3DHub/Services/Nodes/ModKitAdapter.cs
-Scripts/blender_worker.py

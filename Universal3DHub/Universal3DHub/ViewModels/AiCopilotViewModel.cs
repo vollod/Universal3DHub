@@ -61,6 +61,7 @@ public sealed partial class AiCopilotViewModel : ObservableObject
     private I23dQualityLevel _i23dQuality = I23dQualityLevel.Draft;
     private int _i23dSeedCount = AppSettings.DefaultI23dSeedCount;
     private bool _i23dDirectImportTo3dsMax;
+    private I23dImportTargetKind _i23dImportTarget = I23dImportTargetKind.Blender;
     private string _comfyUiWorkflowPreset = AppSettings.DefaultComfyUiWorkflowPreset;
     private string _comfyUiModelName = AppSettings.DefaultComfyUiModelName;
     private string _pendingI23dSpecPath = string.Empty;
@@ -75,6 +76,12 @@ public sealed partial class AiCopilotViewModel : ObservableObject
     private string _lastCopilotError = string.Empty;
     private string _floatingAgentStepStatus = "Готов • DAZ";
     private string _latestAgentOutputText = string.Empty;
+    private bool _isRenderProgressVisible;
+    private double _renderProgressPercent;
+    private bool _isRenderProgressIndeterminate;
+    private string _renderProgressTitle = string.Empty;
+    private string _renderProgressDetail = string.Empty;
+    private string _renderProgressOperationLabel = "Рендер";
     private readonly List<AgentHandoffNote> _sessionHandoffs = [];
     private CancellationTokenSource? _chatCts;
 
@@ -310,6 +317,94 @@ public sealed partial class AiCopilotViewModel : ObservableObject
 
     public bool HasLatestAgentOutput => !string.IsNullOrWhiteSpace(_latestAgentOutputText);
 
+    public bool IsRenderProgressVisible
+    {
+        get => _isRenderProgressVisible;
+        private set => SetProperty(ref _isRenderProgressVisible, value);
+    }
+
+    public double RenderProgressPercent
+    {
+        get => _renderProgressPercent;
+        private set => SetProperty(ref _renderProgressPercent, Math.Clamp(value, 0.0, 100.0));
+    }
+
+    public bool IsRenderProgressIndeterminate
+    {
+        get => _isRenderProgressIndeterminate;
+        private set => SetProperty(ref _isRenderProgressIndeterminate, value);
+    }
+
+    public string RenderProgressTitle
+    {
+        get => _renderProgressTitle;
+        private set => SetProperty(ref _renderProgressTitle, value);
+    }
+
+    public string RenderProgressDetail
+    {
+        get => _renderProgressDetail;
+        private set => SetProperty(ref _renderProgressDetail, value);
+    }
+
+    private void BeginRenderProgress(string operationLabel, string initialDetail)
+    {
+        _renderProgressOperationLabel = string.IsNullOrWhiteSpace(operationLabel) ? "Рендер" : operationLabel;
+        RunOnUiThread(() =>
+        {
+            IsRenderProgressVisible = true;
+            IsRenderProgressIndeterminate = true;
+            RenderProgressPercent = 0.0;
+            RenderProgressTitle = $"{_renderProgressOperationLabel} • подготовка...";
+            RenderProgressDetail = initialDetail;
+            FloatingAgentStepStatus = $"{_renderProgressOperationLabel} • подготовка";
+        });
+    }
+
+    private void UpdateRenderProgress(I23dProgressUpdate update)
+    {
+        var pct = Math.Clamp(update.Percent, 0.0, 100.0);
+        var pctInt = (int)Math.Round(pct);
+        var stepBadge = update is { Step: int s, MaxSteps: > 0 and int m }
+            ? $" • шаг {s}/{m}"
+            : string.Empty;
+        var seedBadge = update is { SeedIndex: int si, SeedTotal: > 0 and int st }
+            ? $" • seed {si}/{st}"
+            : string.Empty;
+        var title = pct > 0.0
+            ? $"{_renderProgressOperationLabel} • {pctInt.ToString(CultureInfo.InvariantCulture)}%{seedBadge}{stepBadge}"
+            : $"{_renderProgressOperationLabel}{seedBadge}{stepBadge}";
+        var detail = string.IsNullOrWhiteSpace(update.Message)
+            ? update.NodeName
+            : update.Message;
+
+        RunOnUiThread(() =>
+        {
+            IsRenderProgressVisible = true;
+            IsRenderProgressIndeterminate = pct <= 0.0 && update is not { MaxSteps: > 0 };
+            RenderProgressPercent = pct;
+            RenderProgressTitle = title;
+            RenderProgressDetail = detail;
+            FloatingAgentStepStatus = $"{_renderProgressOperationLabel} {pctInt.ToString(CultureInfo.InvariantCulture)}% • {(!string.IsNullOrWhiteSpace(update.NodeName) ? update.NodeName : detail)}";
+        });
+    }
+
+    private void EndRenderProgress(bool succeeded, string? finalStatus = null)
+    {
+        var stationShort = ActiveStationShortName;
+        RunOnUiThread(() =>
+        {
+            IsRenderProgressIndeterminate = false;
+            RenderProgressPercent = succeeded ? 100.0 : 0.0;
+            IsRenderProgressVisible = false;
+            RenderProgressTitle = string.Empty;
+            RenderProgressDetail = string.Empty;
+            FloatingAgentStepStatus = !string.IsNullOrWhiteSpace(finalStatus)
+                ? finalStatus
+                : (succeeded ? $"Готово • {stationShort}" : $"Ошибка • {stationShort}");
+        });
+    }
+
     public string BridgeStatusSummary
     {
         get => _bridgeStatusSummary;
@@ -375,6 +470,16 @@ public sealed partial class AiCopilotViewModel : ObservableObject
     public static IReadOnlyList<ImageTo3dMode> I23dModeOptions { get; } = Enum.GetValues<ImageTo3dMode>();
     public static IReadOnlyList<ImageTo3dAssetKind> I23dAssetKindOptions { get; } = Enum.GetValues<ImageTo3dAssetKind>();
     public static IReadOnlyList<I23dQualityLevel> I23dQualityOptions { get; } = Enum.GetValues<I23dQualityLevel>();
+    public static IReadOnlyList<I23dImportTargetOption> I23dImportTargetOptions { get; } =
+    [
+        new(I23dImportTargetKind.Blender, "Blender"),
+        new(I23dImportTargetKind.Max3ds, "3ds Max"),
+        new(I23dImportTargetKind.FileOnly, "Только файл (.glb)"),
+        new(I23dImportTargetKind.DAZ, "DAZ Studio"),
+        new(I23dImportTargetKind.Unreal, "Unreal UE5"),
+        new(I23dImportTargetKind.Unity, "Unity"),
+        new(I23dImportTargetKind.ModKit, "inZOI ModKit")
+    ];
     public ObservableCollection<string> AvailableComfyUiWorkflowPresets { get; } = [];
     public ObservableCollection<string> AvailableComfyUiModels { get; } = [];
 
@@ -425,10 +530,44 @@ public sealed partial class AiCopilotViewModel : ObservableObject
         set => SetProperty(ref _i23dSeedCount, Math.Clamp(value, AppSettings.MinI23dSeedCount, AppSettings.MaxI23dSeedCountLimit));
     }
 
+    public I23dImportTargetKind I23dImportTarget
+    {
+        get => _i23dImportTarget;
+        set
+        {
+            if (SetProperty(ref _i23dImportTarget, value))
+            {
+                var isMax = value == I23dImportTargetKind.Max3ds;
+                if (_i23dDirectImportTo3dsMax != isMax)
+                {
+                    _i23dDirectImportTo3dsMax = isMax;
+                    OnPropertyChanged(nameof(I23dDirectImportTo3dsMax));
+                }
+                OnPropertyChanged(nameof(I23dImportTargetLabel));
+            }
+        }
+    }
+
+    public string I23dImportTargetLabel => I23dImportTargetOptions
+        .FirstOrDefault(o => o.Kind == _i23dImportTarget)?.Label ?? "Blender";
+
     public bool I23dDirectImportTo3dsMax
     {
         get => _i23dDirectImportTo3dsMax;
-        set => SetProperty(ref _i23dDirectImportTo3dsMax, value);
+        set
+        {
+            if (SetProperty(ref _i23dDirectImportTo3dsMax, value))
+            {
+                if (value)
+                {
+                    I23dImportTarget = I23dImportTargetKind.Max3ds;
+                }
+                else if (_i23dImportTarget == I23dImportTargetKind.Max3ds)
+                {
+                    I23dImportTarget = I23dImportTargetKind.Blender;
+                }
+            }
+        }
     }
 
     public string ComfyUiWorkflowPreset
@@ -3508,7 +3647,23 @@ public sealed partial class AiCopilotViewModel : ObservableObject
         }
 
         _appendMainLog($"[{stationLabel} Agent {step}/{maxSteps}] Локальная генерация PBR-текстур ({request.Width}x{request.Height}, hint={request.MaterialHint})...");
-        var genResult = await _generativeTexture.GenerateAndValidateAsync(request, settings, _appendMainLog, CancellationToken.None);
+        BeginRenderProgress($"Текстура ({request.AssetName})", $"Генерация {request.Width}x{request.Height}, steps={request.Steps}...");
+        var genOk = false;
+        GenerativeTextureResult genResult;
+        try
+        {
+            genResult = await _generativeTexture.GenerateAndValidateAsync(
+                request,
+                settings,
+                _appendMainLog,
+                _chatCts?.Token ?? CancellationToken.None,
+                UpdateRenderProgress);
+            genOk = genResult.Ok;
+        }
+        finally
+        {
+            EndRenderProgress(genOk);
+        }
         if (!genResult.Ok)
         {
             LastCopilotError = $"[{stationLabel} Agent/generate_pbr_texture] {genResult.Error}";
@@ -3800,11 +3955,20 @@ public sealed partial class AiCopilotViewModel : ObservableObject
         }
     }
 
+    private static (NodeType ExportTarget, bool DirectMax, bool SkipStationImport) ResolveExportTarget(I23dImportTargetKind target) => target switch
+    {
+        I23dImportTargetKind.Max3ds => (NodeType.Max3ds, true, false),
+        I23dImportTargetKind.FileOnly => (NodeType.Blender, false, true),
+        I23dImportTargetKind.DAZ => (NodeType.DAZ, false, false),
+        I23dImportTargetKind.Unreal => (NodeType.Unreal, false, false),
+        I23dImportTargetKind.Unity => (NodeType.Unity, false, false),
+        I23dImportTargetKind.ModKit => (NodeType.ModKit, false, false),
+        _ => (NodeType.Blender, false, false)
+    };
+
     private ImageTo3dRequest BuildCurrentUiI23dRequest(AppSettings settings)
     {
-        var exportTarget = I23dDirectImportTo3dsMax
-            ? NodeType.Max3ds
-            : (MapContextToNodeType(SelectedContext) ?? NodeType.Blender);
+        var (exportTarget, directMax, skipStationImport) = ResolveExportTarget(I23dImportTarget);
 
         var seeds = new List<long>();
         var count = Math.Clamp(I23dSeedCount, AppSettings.MinI23dSeedCount, AppSettings.MaxI23dSeedCountLimit);
@@ -3829,7 +3993,8 @@ public sealed partial class AiCopilotViewModel : ObservableObject
             Quality = I23dQuality,
             Seeds = seeds,
             ExportTarget = exportTarget,
-            DirectImportTo3dsMax = I23dDirectImportTo3dsMax,
+            DirectImportTo3dsMax = directMax,
+            SkipStationImport = skipStationImport,
             IncludeUv = I23dMode is ImageTo3dMode.FullMeshAndPbr or ImageTo3dMode.TextureOnlyFromImage,
             IncludeTexture = I23dMode is ImageTo3dMode.FullMeshAndPbr or ImageTo3dMode.TextureOnlyFromImage,
             IncludeVertexColor = I23dMode == ImageTo3dMode.MeshWithVertexColor,
@@ -3872,7 +4037,7 @@ public sealed partial class AiCopilotViewModel : ObservableObject
             }
 
             PendingI23dSpecPath = result.SpecPath;
-            PendingI23dSummary = $"{Path.GetFileName(result.SpecPath)} • {request.Mode} • {request.Quality} • seeds={request.Seeds.Count.ToString(CultureInfo.InvariantCulture)} • {ComfyUiWorkflowPreset}";
+            PendingI23dSummary = $"{Path.GetFileName(result.SpecPath)} • → {I23dImportTargetLabel} • {request.Mode} • {request.Quality} • seeds={request.Seeds.Count.ToString(CultureInfo.InvariantCulture)} • {ComfyUiWorkflowPreset}";
             AddSystemNote($"[План Image-to-3D — awaiting_confirmation]\n{result.Summary}\n\nСпека: {result.SpecPath}\nНажмите «Подтвердить и запустить» выше поля ввода или «Отмена».", SelectedContext);
         }
         catch (Exception ex)
@@ -3896,6 +4061,10 @@ public sealed partial class AiCopilotViewModel : ObservableObject
 
         var specPath = PendingI23dSpecPath;
         IsSending = true;
+        _chatCts?.Dispose();
+        _chatCts = new CancellationTokenSource();
+        var i23dSucceeded = false;
+        BeginRenderProgress("Рендер Image→3D", $"Запуск пакетной генерации ({ComfyUiWorkflowPreset})...");
         try
         {
             var settings = _getSettings();
@@ -3903,7 +4072,7 @@ public sealed partial class AiCopilotViewModel : ObservableObject
             settings.ComfyUiModelName = ComfyUiModelName;
             var request = BuildCurrentUiI23dRequest(settings);
             var effectiveCtx = BuildEffectiveJobContext(settings);
-            var postStation = I23dDirectImportTo3dsMax ? NodeType.Max3ds : (MapContextToNodeType(SelectedContext) ?? NodeType.Blender);
+            var postStation = request.ExportTarget;
 
             var result = await _liveBridge.GenerateObjectFromImageAsync(
                 request,
@@ -3913,7 +4082,9 @@ public sealed partial class AiCopilotViewModel : ObservableObject
                 manifest: effectiveCtx.Manifest,
                 postImportStation: postStation,
                 jobDir: effectiveCtx.JobDirectory,
-                log: _appendMainLog);
+                log: _appendMainLog,
+                ct: _chatCts.Token,
+                onProgress: UpdateRenderProgress);
 
             if (!result.Ok)
             {
@@ -3923,6 +4094,7 @@ public sealed partial class AiCopilotViewModel : ObservableObject
                 return;
             }
 
+            i23dSucceeded = true;
             PendingI23dSpecPath = string.Empty;
             PendingI23dSummary = string.Empty;
             var warnBlock = result.Warnings.Count > 0
@@ -3932,6 +4104,10 @@ public sealed partial class AiCopilotViewModel : ObservableObject
             RecordCreativeToolSuccess(SelectedContext, "generate_object_from_image", note);
             AddSystemNote(note, SelectedContext);
         }
+        catch (OperationCanceledException)
+        {
+            AddSystemNote("Генерация Image-to-3D остановлена пользователем.", SelectedContext);
+        }
         catch (Exception ex)
         {
             LastCopilotError = $"[Copilot I23D] {ex.Message}";
@@ -3940,6 +4116,9 @@ public sealed partial class AiCopilotViewModel : ObservableObject
         }
         finally
         {
+            EndRenderProgress(i23dSucceeded);
+            _chatCts?.Dispose();
+            _chatCts = null;
             IsSending = false;
         }
     }
@@ -3989,11 +4168,18 @@ public sealed partial class AiCopilotViewModel : ObservableObject
             ? parsedQuality
             : I23dQuality;
 
-        var directMax = TryReadJsonBool(rawDict, "directImportTo3dsMax") ?? I23dDirectImportTo3dsMax;
+        var uiTarget = ResolveExportTarget(I23dImportTarget);
+        var directMax = TryReadJsonBool(rawDict, "directImportTo3dsMax") ?? uiTarget.DirectMax;
+        var skipStationImport = TryReadJsonBool(rawDict, "skipStationImport") ?? uiTarget.SkipStationImport;
         var exportTargetRaw = TryReadJsonString(rawDict, "exportTarget") ?? TryReadJsonString(rawDict, "targetStation");
+        var explicitTarget = TryParseNodeTypeToken(exportTargetRaw);
+        if (explicitTarget is not null)
+        {
+            skipStationImport = false;
+        }
         var exportTarget = directMax
             ? NodeType.Max3ds
-            : (TryParseNodeTypeToken(exportTargetRaw) ?? MapContextToNodeType(station) ?? NodeType.Blender);
+            : (explicitTarget ?? uiTarget.ExportTarget);
 
         var seedCount = Math.Clamp(TryReadJsonInt(rawDict, "seedCount") ?? I23dSeedCount, AppSettings.MinI23dSeedCount, AppSettings.MaxI23dSeedCountLimit);
         var seeds = new List<long>();
@@ -4031,6 +4217,7 @@ public sealed partial class AiCopilotViewModel : ObservableObject
             Seeds = seeds,
             ExportTarget = exportTarget,
             DirectImportTo3dsMax = directMax,
+            SkipStationImport = skipStationImport,
             IncludeRig = TryReadJsonBool(rawDict, "includeRig") == true,
             IncludeUv = TryReadJsonBool(rawDict, "includeUv") ?? (mode is ImageTo3dMode.FullMeshAndPbr or ImageTo3dMode.TextureOnlyFromImage),
             IncludeTexture = TryReadJsonBool(rawDict, "includeTexture") ?? (mode is ImageTo3dMode.FullMeshAndPbr or ImageTo3dMode.TextureOnlyFromImage),
@@ -4044,15 +4231,28 @@ public sealed partial class AiCopilotViewModel : ObservableObject
         // Фаза 2 запускается ТОЛЬКО при явном confirm=true и существующей спеке
         if (confirmFlag && !string.IsNullOrWhiteSpace(explicitSpecPath) && File.Exists(explicitSpecPath))
         {
-            var execRes = await _liveBridge.GenerateObjectFromImageAsync(
-                request,
-                settings,
-                specPathToExecute: explicitSpecPath,
-                confirmApproved: true,
-                manifest: effectiveCtx.Manifest,
-                postImportStation: exportTarget,
-                jobDir: effectiveCtx.JobDirectory,
-                log: _appendMainLog);
+            BeginRenderProgress($"Рендер Image→3D ({assetName})", "Запуск пакетной генерации...");
+            var i23dToolOk = false;
+            ImageTo3dResult execRes;
+            try
+            {
+                execRes = await _liveBridge.GenerateObjectFromImageAsync(
+                    request,
+                    settings,
+                    specPathToExecute: explicitSpecPath,
+                    confirmApproved: true,
+                    manifest: effectiveCtx.Manifest,
+                    postImportStation: exportTarget,
+                    jobDir: effectiveCtx.JobDirectory,
+                    log: _appendMainLog,
+                    ct: _chatCts?.Token ?? CancellationToken.None,
+                    onProgress: UpdateRenderProgress);
+                i23dToolOk = execRes.Ok;
+            }
+            finally
+            {
+                EndRenderProgress(i23dToolOk);
+            }
 
             if (!execRes.Ok)
             {

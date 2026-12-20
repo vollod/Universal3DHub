@@ -1,1 +1,0 @@
-Scripts/blender_live_addon.py

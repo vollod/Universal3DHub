@@ -1,3 +1,0 @@
-Universal3DHub/Universal3DHub/Services/LiveBridgeService.cs
-Scripts/daz_live_exec.dsa
-README.md

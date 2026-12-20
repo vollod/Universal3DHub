@@ -280,6 +280,9 @@ public sealed class I23dSpec
     [JsonPropertyName("directImportTo3dsMax")]
     public bool DirectImportTo3dsMax { get; set; }
 
+    [JsonPropertyName("skipStationImport")]
+    public bool SkipStationImport { get; set; }
+
     [JsonPropertyName("backend")]
     public I23dBackendKind Backend { get; set; } = I23dBackendKind.Auto;
 
@@ -404,7 +407,10 @@ public sealed class I23dSpec
         var sb = new StringBuilder();
         sb.AppendLine($"План генерации по фото: {AssetName} ({SpecId})");
         sb.AppendLine($"Статус: {FormatStatusRu(Status)} | Режим: {Mode} | Тип: {AssetKind}");
-        sb.AppendLine($"Качество: {Quality} | Целевая станция: {ExportTarget}{(DirectImportTo3dsMax ? " (прямой импорт в 3ds Max)" : string.Empty)}");
+        var targetLabel = SkipStationImport
+            ? "Только файл (.glb, без автоимпорта в 3D-редактор)"
+            : $"{ExportTarget}{(DirectImportTo3dsMax ? " (прямой импорт в 3ds Max)" : string.Empty)}";
+        sb.AppendLine($"Качество: {Quality} | Целевая станция: {targetLabel}");
         sb.AppendLine($"Референс: {Reference.ImagePath}");
         sb.AppendLine($"Seeds ({Seeds.Count}): {(Seeds.Count > 0 ? string.Join(", ", Seeds) : "не заданы")}");
         sb.AppendLine($"Бэкенд: {Backend} | low_vram={LowVramMode} | cpu_offload={CpuOffload} | таймаут={TimeoutSeconds} с");
@@ -599,6 +605,7 @@ public sealed class ImageTo3dRequest
     public List<long> Seeds { get; set; } = [];
     public NodeType ExportTarget { get; set; } = NodeType.Blender;
     public bool DirectImportTo3dsMax { get; set; }
+    public bool SkipStationImport { get; set; }
     public bool IncludeRig { get; set; }
     public bool IncludeUv { get; set; } = true;
     public bool IncludeTexture { get; set; } = true;
@@ -626,4 +633,35 @@ public sealed class ImageTo3dResult
     public ImageTo3dProvenance? Provenance { get; init; }
     public string Summary { get; init; } = string.Empty;
     public IReadOnlyList<string> Warnings { get; init; } = [];
+}
+
+public sealed class I23dProgressUpdate
+{
+    public string Phase { get; init; } = string.Empty;
+    public double Percent { get; init; }
+    public string Message { get; init; } = string.Empty;
+    public long? Seed { get; init; }
+    public int? SeedIndex { get; init; }
+    public int? SeedTotal { get; init; }
+    public string NodeId { get; init; } = string.Empty;
+    public string NodeName { get; init; } = string.Empty;
+    public int? Step { get; init; }
+    public int? MaxSteps { get; init; }
+    public double? ElapsedSeconds { get; init; }
+}
+
+public enum I23dImportTargetKind
+{
+    Blender,
+    Max3ds,
+    FileOnly,
+    DAZ,
+    Unreal,
+    Unity,
+    ModKit
+}
+
+public sealed record I23dImportTargetOption(I23dImportTargetKind Kind, string Label)
+{
+    public override string ToString() => Label;
 }

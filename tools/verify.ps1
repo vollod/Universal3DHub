@@ -94,9 +94,9 @@ try {
             Write-LogLine "[INFO] pyflakes не установлен (пропущен); при желании выполните: pip install pyflakes"
         }
 
-        Invoke-Logged "== json (bone_mapping, presets, STATE) ==" {
+        Invoke-Logged "== json (bone_mapping, presets) ==" {
             # Без экранированных кавычек внутри строки: Windows PowerShell 5.1 передаёт \" в python буквально.
-            python -c "import json, glob; json.load(open('bone_mapping.json', encoding='utf-8')); s=json.load(open('handoff/STATE.json', encoding='utf-8')); assert s['turn'] in ('agent','gemini'), s['turn']; comfy=glob.glob('Scripts/comfyui_*.json'); [json.load(open(p, encoding='utf-8')) for p in comfy]; ptex=glob.glob('Scripts/material_maker_presets/*.ptex'); [json.load(open(p, encoding='utf-8')) for p in ptex]; print('JSON ok: turn=' + str(s['turn']) + ', comfyui=' + str(len(comfy)) + ', ptex=' + str(len(ptex)))"
+            python -c "import json, glob; json.load(open('bone_mapping.json', encoding='utf-8')); comfy=glob.glob('Scripts/comfyui_*.json'); [json.load(open(p, encoding='utf-8')) for p in comfy]; ptex=glob.glob('Scripts/material_maker_presets/*.ptex'); [json.load(open(p, encoding='utf-8')) for p in ptex]; print('JSON ok: comfyui=' + str(len(comfy)) + ', ptex=' + str(len(ptex)))"
         }
 
         Invoke-Logged "== unity no-exec check ==" {

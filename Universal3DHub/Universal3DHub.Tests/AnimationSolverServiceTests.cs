@@ -339,7 +339,7 @@ public sealed class AnimationSolverServiceTests
         var solver = new AnimationSolverService();
         var stations = new[] { NodeType.DAZ, NodeType.Blender, NodeType.Max3ds, NodeType.Unreal, NodeType.Unity };
 
-        // Ensure JSON request deserialization matching PROMT.md contract works cleanly
+        // Ensure JSON request deserialization matching solve_bio_transition contract works cleanly
         var json = """
         {
           "action": "solve_bio_transition",

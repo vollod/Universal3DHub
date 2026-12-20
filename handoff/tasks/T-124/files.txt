@@ -1,2 +1,0 @@
-Universal3DHub/Universal3DHub/Models/ImageTo3dModels.cs
-Universal3DHub/Universal3DHub/Models/AppSettings.cs

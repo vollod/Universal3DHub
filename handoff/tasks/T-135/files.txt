@@ -1,7 +1,0 @@
-Universal3DHub/Universal3DHub/Models/AppSettings.cs
-Universal3DHub/Universal3DHub/ViewModels/SettingsViewModel.cs
-Universal3DHub/Universal3DHub/Services/MaterialMakerService.cs
-Universal3DHub/Universal3DHub/ViewModels/AiCopilotViewModel.cs
-Universal3DHub/Universal3DHub/Views/SettingsWindow.xaml
-Scripts/material_maker_worker.py
-Scripts/material_maker_presets/leather.ptex

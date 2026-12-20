@@ -17,7 +17,6 @@ import { SkeletonVisualizer } from './components/SkeletonVisualizer';
 import { SpecViewer } from './components/SpecViewer';
 import type { BoneMappingData, PrimaryPair, RawSkeletonSpec, TargetSkeletonProfile } from './types/mapping';
 import {
-  CURRENT_PROJECT_TASK,
   DEFAULT_GITHUB_ARCHIVE_NAME,
   downloadGitHubRepoZip,
   getProjectFiles,
@@ -300,7 +299,7 @@ export default function App() {
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
-              {zipLoading ? 'Сборка .zip…' : `Скачать ${CURRENT_PROJECT_TASK} (.zip)`}
+              {zipLoading ? 'Сборка .zip…' : 'Скачать проект (.zip)'}
             </button>
           </div>
         </header>

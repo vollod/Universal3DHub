@@ -1,2 +1,0 @@
-Universal3DHub/Universal3DHub/ViewModels/AiCopilotViewModel.cs
-Universal3DHub/Universal3DHub.Tests/CrossStationExtendedTests.cs

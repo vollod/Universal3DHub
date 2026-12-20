@@ -4289,7 +4289,8 @@ print('RESTORED_UE5:' + pkg)
         string? jobDir = null,
         Action<string>? log = null,
         bool dryRun = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Action<I23dProgressUpdate>? onProgress = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(settings);
@@ -4316,7 +4317,8 @@ print('RESTORED_UE5:' + pkg)
             manifest,
             sink,
             dryRun,
-            ct).ConfigureAwait(false);
+            ct,
+            onProgress).ConfigureAwait(false);
 
         if (!execResult.Ok || dryRun || execResult.Spec is null)
         {
@@ -4332,6 +4334,34 @@ print('RESTORED_UE5:' + pkg)
         if (!string.IsNullOrWhiteSpace(execResult.Summary))
         {
             summaryNotes.Add(execResult.Summary);
+        }
+
+        if (request.SkipStationImport || spec.SkipStationImport)
+        {
+            onProgress?.Invoke(new I23dProgressUpdate
+            {
+                Phase = "done",
+                Percent = 100.0,
+                Message = $"Готово: файл сохранён без автоимпорта ({Path.GetFileName(meshForStation)})."
+            });
+            summaryNotes.Add("Только файл: готовый меш сохранён на диск без запуска 3D-редактора.");
+            return new ImageTo3dResult
+            {
+                Ok = execResult.Ok,
+                Error = execResult.Error,
+                SpecPath = execResult.SpecPath,
+                ReportPath = execResult.ReportPath,
+                Status = execResult.Status,
+                Spec = execResult.Spec,
+                Report = execResult.Report,
+                SelectedMeshPath = meshForStation,
+                SelectedSeed = execResult.SelectedSeed,
+                BackendUsed = execResult.BackendUsed,
+                OutputFiles = outputFiles,
+                Provenance = execResult.Provenance,
+                Summary = string.Join(Environment.NewLine, summaryNotes),
+                Warnings = warnings
+            };
         }
 
         var meshExt = string.IsNullOrWhiteSpace(meshForStation)
@@ -4355,6 +4385,13 @@ print('RESTORED_UE5:' + pkg)
                 ["outputDir"] = Path.GetDirectoryName(execResult.SpecPath) ?? string.Empty
             };
 
+            onProgress?.Invoke(new I23dProgressUpdate
+            {
+                Phase = "blender_postprocess",
+                Percent = 92.0,
+                NodeName = "Blender",
+                Message = "Постобработка и очистка меша в Blender..."
+            });
             sink("Постобработка в Blender: reconstruct_and_clean_mesh...");
             var blenderRes = await ExecuteBlenderStructuredActionAsync(
                 blenderPayload,
@@ -4405,6 +4442,13 @@ print('RESTORED_UE5:' + pkg)
                 maxPayload["textures"] = new Dictionary<string, string> { ["diffuse"] = bakedDiffusePath };
             }
 
+            onProgress?.Invoke(new I23dProgressUpdate
+            {
+                Phase = "station_import",
+                Percent = 96.0,
+                NodeName = "3ds Max",
+                Message = "Импорт готового ассета в 3ds Max..."
+            });
             sink("Импорт в 3ds Max: import_reconstructed_asset...");
             var maxRes = await ExecuteMaxStructuredActionAsync(maxPayload, settings, ct, timeoutMs: 180000).ConfigureAwait(false);
             if (maxRes.Ok)
@@ -4450,6 +4494,13 @@ print('RESTORED_UE5:' + pkg)
                 }
             }
 
+            onProgress?.Invoke(new I23dProgressUpdate
+            {
+                Phase = "station_import",
+                Percent = 96.0,
+                NodeName = "DAZ Studio",
+                Message = "Импорт статического пропса в DAZ Studio..."
+            });
             sink("Импорт статического пропса в DAZ Studio: import_static_prop...");
             var dazRes = await ExecuteDazStructuredActionAsync(dazPayload, settings, ct, timeoutSeconds: 120).ConfigureAwait(false);
             if (dazRes.Ok)
@@ -4465,6 +4516,13 @@ print('RESTORED_UE5:' + pkg)
         {
             var outDir = Path.GetDirectoryName(execResult.SpecPath) ?? settings.StagingDir;
             var exportFbxPath = Path.Combine(outDir, $"{SanitizeToken(spec.AssetName)}_{targetStation}.fbx");
+            onProgress?.Invoke(new I23dProgressUpdate
+            {
+                Phase = "station_export",
+                Percent = 96.0,
+                NodeName = targetStation.ToString(),
+                Message = $"Экспорт очищенного FBX для {targetStation}..."
+            });
             sink($"Экспорт очищенного FBX из Blender под {targetStation}...");
             var exportRes = await ExportStationFbxAsync(
                 NodeType.Blender,

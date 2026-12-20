@@ -2,11 +2,11 @@
   "assetName": "Phase2Dress",
   "cleanAssetName": "Phase2Dress",
   "assetType": "Clothing",
-  "generatedUtc": "2026-12-20T06:22:01.1705283Z",
-  "packageDir": "C:\\Users\\volll\\AppData\\Local\\Temp\\U3DH_Phase2Tests_02a0aa9463724d3ea6b8a1121e28f718\\copilot_modkit_out\\Phase2Dress",
-  "stagedFbxPath": "C:\\Users\\volll\\AppData\\Local\\Temp\\U3DH_Phase2Tests_02a0aa9463724d3ea6b8a1121e28f718\\copilot_modkit_out\\Phase2Dress\\Phase2Dress.fbx",
-  "texturesDir": "C:\\Users\\volll\\AppData\\Local\\Temp\\U3DH_Phase2Tests_02a0aa9463724d3ea6b8a1121e28f718\\copilot_modkit_out\\Phase2Dress\\Textures",
-  "reportPath": "C:\\Users\\volll\\AppData\\Local\\Temp\\U3DH_Phase2Tests_02a0aa9463724d3ea6b8a1121e28f718\\copilot_modkit_out\\Phase2Dress\\modkit_qa_report.json",
+  "generatedUtc": "2026-12-20T10:23:19.6002120Z",
+  "packageDir": "C:\\Users\\volll\\AppData\\Local\\Temp\\U3DH_Phase2Tests_18148d8335964f14840223102f3f7cae\\copilot_modkit_out\\Phase2Dress",
+  "stagedFbxPath": "C:\\Users\\volll\\AppData\\Local\\Temp\\U3DH_Phase2Tests_18148d8335964f14840223102f3f7cae\\copilot_modkit_out\\Phase2Dress\\Phase2Dress.fbx",
+  "texturesDir": "C:\\Users\\volll\\AppData\\Local\\Temp\\U3DH_Phase2Tests_18148d8335964f14840223102f3f7cae\\copilot_modkit_out\\Phase2Dress\\Textures",
+  "reportPath": "C:\\Users\\volll\\AppData\\Local\\Temp\\U3DH_Phase2Tests_18148d8335964f14840223102f3f7cae\\copilot_modkit_out\\Phase2Dress\\modkit_qa_report.json",
   "passed": true,
   "errorCount": 0,
   "warningCount": 2,
@@ -73,5 +73,5 @@
     }
   ],
   "summary": "inZOI ModKit \u043F\u0430\u043A\u0435\u0442 \u0433\u043E\u0442\u043E\u0432 [Phase2Dress]: FBX=Phase2Dress.fbx, DirectX _N=True, _ORM=False, UCX=0, \u043E\u0448\u0438\u0431\u043E\u043A=0 (\u043F\u0440\u0435\u0434\u0443\u043F\u0440\u0435\u0436\u0434\u0435\u043D\u0438\u0439=2).",
-  "modDescriptorPath": "C:\\Users\\volll\\AppData\\Local\\Temp\\U3DH_Phase2Tests_02a0aa9463724d3ea6b8a1121e28f718\\copilot_modkit_out\\Phase2Dress\\mod_descriptor.json"
+  "modDescriptorPath": "C:\\Users\\volll\\AppData\\Local\\Temp\\U3DH_Phase2Tests_18148d8335964f14840223102f3f7cae\\copilot_modkit_out\\Phase2Dress\\mod_descriptor.json"
 }

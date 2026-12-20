@@ -1,2 +1,0 @@
-Scripts/ue5_live_bridge.py
-Docs/skills/ue5_rigging_and_materials.md

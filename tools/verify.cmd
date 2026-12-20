@@ -86,9 +86,9 @@ if errorlevel 1 (
     if errorlevel 1 goto fail
 )
 
-echo == json (bone_mapping, presets, STATE) ==
+echo == json (bone_mapping, presets) ==
 echo == json ==>> "%LOG_FILE%"
-python -c "import json, glob; json.load(open('bone_mapping.json', encoding='utf-8')); s=json.load(open('handoff/STATE.json', encoding='utf-8')); assert s['turn'] in ('agent','gemini'), s['turn']; comfy=glob.glob('Scripts/comfyui_*.json'); [json.load(open(p, encoding='utf-8')) for p in comfy]; ptex=glob.glob('Scripts/material_maker_presets/*.ptex'); [json.load(open(p, encoding='utf-8')) for p in ptex]; print(f'JSON ok: turn={s[\"turn\"]}, comfyui={len(comfy)}, ptex={len(ptex)}')"
+python -c "import json, glob; json.load(open('bone_mapping.json', encoding='utf-8')); comfy=glob.glob('Scripts/comfyui_*.json'); [json.load(open(p, encoding='utf-8')) for p in comfy]; ptex=glob.glob('Scripts/material_maker_presets/*.ptex'); [json.load(open(p, encoding='utf-8')) for p in ptex]; print(f'JSON ok: comfyui={len(comfy)}, ptex={len(ptex)}')"
 if errorlevel 1 goto fail
 
 echo == unity no-exec check ==

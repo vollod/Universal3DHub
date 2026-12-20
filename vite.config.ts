@@ -5,9 +5,7 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 const REPO_ROOT_TEXT_FILES = [
-  'AGENTS.md',
   'LICENSE',
-  'PROMT.md',
   'README.md',
   'USER_GUIDE.md',
   'bone_mapping.json',
@@ -31,11 +29,9 @@ const REPO_WEB_ROOT_FILES = new Set([
 const REPO_DIR_EXTS: Array<{dir: string; exts: string[]}> = [
   {dir: '.github', exts: ['.yml', '.yaml']},
   {dir: 'Docs', exts: ['.md', '.txt', '.json']},
-  {dir: 'Scripts', exts: ['.py', '.dsa', '.cs']},
+  {dir: 'Scripts', exts: ['.py', '.dsa', '.cs', '.json', '.ptex']},
   {dir: 'Universal3DHub', exts: ['.cs', '.xaml', '.csproj', '.sln', '.md']},
-  {dir: 'handoff', exts: ['.md', '.json', '.txt']},
-  {dir: 'tools', exts: ['.py', '.ps1']},
-  {dir: 'logs', exts: ['.txt']},
+  {dir: 'tools', exts: ['.py', '.ps1', '.cmd']},
   {dir: 'src', exts: ['.ts', '.tsx', '.css', '.d.ts']},
 ];
 
@@ -66,6 +62,8 @@ function buildRepoTextBundle(rootDir: string): Record<string, string> {
         entry.name === 'node_modules' ||
         entry.name === 'dist' ||
         entry.name === '.git' ||
+        entry.name === '.vs' ||
+        entry.name === '__pycache__' ||
         entry.name === 'bin' ||
         entry.name === 'obj'
       ) {

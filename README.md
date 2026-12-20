@@ -146,9 +146,7 @@ Universal3DHub/
 ├── src/                             # Веб-инспектор маппинга (React + TypeScript + Vite)
 ├── public/                          # Статические ассеты веб-инспектора
 ├── index.html, package.json, package-lock.json, vite.config.ts, tsconfig.json  # Конфигурация веб-инспектора в корне
-├── handoff/                         # Состояние проекта и задачи агентов (STATE.json, tasks/)
-├── tools/                           # Локальные/CI-проверки (verify.ps1, verify.cmd, make_bundle.py, apply_answer.py)
-└── logs/                            # Локальные логи сборки (logs/build.txt не коммитится)
+└── tools/                           # Локальные и CI-проверки (verify.ps1, verify.cmd)
 ```
 
 ---

@@ -43,7 +43,7 @@ jobs:
 
       - name: Check Python scripts syntax, undefined names, and bone_mapping.json
         run: |
-          python -m py_compile Scripts/blender_worker.py Scripts/blender_live_bridge.py Scripts/max_worker.py Scripts/max_live_bridge.py Scripts/ue5_live_bridge.py
+          python -m py_compile Scripts/*.py
           python -m compileall -q Scripts
           python -m pip install --disable-pip-version-check pyflakes
           python -m pyflakes Scripts

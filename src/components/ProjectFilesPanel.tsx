@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Check, Copy, Download, FileArchive, FileCode2, Search } from 'lucide-react';
 import {
-  CURRENT_PROJECT_TASK,
   DEFAULT_GITHUB_ARCHIVE_NAME,
   downloadGitHubRepoZip,
   downloadProjectZip,
@@ -20,7 +19,7 @@ const GROUP_LABELS: Record<ProjectFileEntry['group'] | 'all', string> = {
   wpf: 'C# WPF (.NET 9)',
   scripts: 'Скрипты и Live-мосты',
   docs: 'База знаний (Docs)',
-  handoff: 'Передача и тесты (handoff/tools)',
+  tools: 'Проверки и CI (tools/.github)',
   config: 'Конфигурация',
   src: 'Код веб-приложения',
   assets: 'Исходные спеки (assets)',
@@ -181,7 +180,7 @@ export function ProjectFilesPanel({ files }: ProjectFilesPanelProps) {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
           >
             <Download className="w-3.5 h-3.5" />
-            {zipLoading ? 'Сборка архива…' : `Репозиторий ${CURRENT_PROJECT_TASK} (.zip)`}
+            {zipLoading ? 'Сборка архива…' : 'Весь репозиторий (.zip)'}
           </button>
         </div>
       </div>
@@ -208,7 +207,7 @@ export function ProjectFilesPanel({ files }: ProjectFilesPanelProps) {
             </div>
 
             <div className="flex flex-wrap gap-1">
-              {(['all', 'wpf', 'scripts', 'docs', 'handoff', 'stage1', 'src', 'config', 'assets'] as const).map(
+              {(['all', 'wpf', 'scripts', 'docs', 'tools', 'stage1', 'src', 'config', 'assets'] as const).map(
                 (g) => (
                   <button
                     key={g}

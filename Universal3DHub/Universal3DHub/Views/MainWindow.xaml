@@ -496,7 +496,44 @@
 
         <!-- Нижняя строка состояния -->
         <Border Grid.Row="2" Background="{DynamicResource CardBgBrush}" BorderBrush="{DynamicResource BorderBrushToken}" BorderThickness="1" CornerRadius="6" Padding="12,8" Margin="0,12,0,0">
-            <TextBlock Text="{Binding StatusMessage}" FontSize="12" Foreground="{DynamicResource BodyTextBrush}" />
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="{Binding StatusMessage}" FontSize="12" Foreground="{DynamicResource BodyTextBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                <StackPanel Grid.Column="1"
+                            Orientation="Horizontal"
+                            VerticalAlignment="Center"
+                            Margin="12,0,0,0"
+                            Visibility="{Binding Copilot.IsRenderProgressVisible, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="{Binding Copilot.RenderProgressDetail}"
+                               FontSize="11"
+                               FontFamily="Consolas"
+                               Foreground="{DynamicResource PrimaryTextBrush}"
+                               MaxWidth="380"
+                               TextTrimming="CharacterEllipsis"
+                               VerticalAlignment="Center"
+                               ToolTip="{Binding Copilot.RenderProgressDetail}" />
+                    <ProgressBar Width="160"
+                                 Height="9"
+                                 Minimum="0"
+                                 Maximum="100"
+                                 Value="{Binding Copilot.RenderProgressPercent, Mode=OneWay}"
+                                 IsIndeterminate="{Binding Copilot.IsRenderProgressIndeterminate, Mode=OneWay}"
+                                 Foreground="#2563EB"
+                                 Background="{DynamicResource BorderBrushToken}"
+                                 BorderThickness="0"
+                                 Margin="8,0,6,0"
+                                 VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding Copilot.RenderProgressPercent, StringFormat='{}{0:0}%'}"
+                               FontSize="11"
+                               FontFamily="Consolas"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource PrimaryTextBrush}"
+                               VerticalAlignment="Center" />
+                </StackPanel>
+            </Grid>
         </Border>
     </Grid>
 </Window>

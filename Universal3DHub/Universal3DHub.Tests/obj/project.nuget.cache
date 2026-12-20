@@ -1,8 +1,8 @@
 {
   "version": 2,
-  "dgSpecHash": "CWRZ4MIdvmE=",
+  "dgSpecHash": "INAk9Trz4lA=",
   "success": true,
-  "projectFilePath": "D:\\AAA_Test\\Universal3DHub\\Universal3DHub\\Universal3DHub.Tests\\Universal3DHub.Tests.csproj",
+  "projectFilePath": "D:\\Temp\\Universal3DHub\\Universal3DHub.Tests\\Universal3DHub.Tests.csproj",
   "expectedPackageFiles": [
     "C:\\Users\\volll\\.nuget\\packages\\microsoft.codecoverage\\17.12.0\\microsoft.codecoverage.17.12.0.nupkg.sha512",
     "C:\\Users\\volll\\.nuget\\packages\\microsoft.net.test.sdk\\17.12.0\\microsoft.net.test.sdk.17.12.0.nupkg.sha512",

@@ -1,12 +1,11 @@
 import JSZip from 'jszip';
-import stateJson from '../../handoff/STATE.json';
 
 export type ProjectFileGroup =
   | 'stage1'
   | 'wpf'
   | 'scripts'
   | 'docs'
-  | 'handoff'
+  | 'tools'
   | 'config'
   | 'src'
   | 'assets';
@@ -23,10 +22,7 @@ export interface ProjectFileEntry {
 
 const rawTextGlobs = import.meta.glob<string>(
   [
-    '/AGENTS.md',
-    '/CHANGELOG.md',
     '/LICENSE',
-    '/PROMT.md',
     '/README.md',
     '/USER_GUIDE.md',
     '/bone_mapping.json',
@@ -38,9 +34,7 @@ const rawTextGlobs = import.meta.glob<string>(
     '/Docs/**/*.{md,txt,json}',
     '/Scripts/**/*.{py,dsa,cs,json,ptex}',
     '/Universal3DHub/**/*.{cs,xaml,csproj,sln,md}',
-    '/handoff/**/*.{md,json,txt,patch}',
     '/tools/**/*.{py,ps1,cmd}',
-    '/logs/**/*.txt',
     '/src/**/*.{ts,tsx,css,d.ts}',
   ],
   {
@@ -68,7 +62,6 @@ const binaryAssetUrls = import.meta.glob<string>(
 );
 
 const PUBLIC_AISTUDIO_ASSETS: string[] = [
-  'api_examples_ref_f455f258.txt',
   'daz_Female_spec_f37ec455.json',
   'daz_Male_spec_c63005de.json',
   'daz_g2_Female_spec_1d232222.json',
@@ -79,11 +72,9 @@ const PUBLIC_AISTUDIO_ASSETS: string[] = [
   'daz_g8_Male_spec_54330296.json',
   'daz_g8_spec_45a899cf.json',
   'daz_g9_spec_7a56a778.json',
-  'env_and_contract_989df239.md',
   'inzoi_Female_spec_c0db6248.json',
   'inzoi_Male_spec_42897496.json',
   'inzoi_skeleton_spec_b9439821.json',
-  'modkit_rules_21d5cccd.md',
 ];
 
 function normalizeRepoPath(rawKey: string): string {
@@ -103,15 +94,8 @@ function classifyGroup(repoPath: string): ProjectFileGroup {
   if (repoPath.startsWith('Docs/')) {
     return 'docs';
   }
-  if (
-    repoPath.startsWith('handoff/') ||
-    repoPath.startsWith('tools/') ||
-    repoPath.startsWith('.github/') ||
-    repoPath.startsWith('logs/') ||
-    repoPath === 'AGENTS.md' ||
-    repoPath === 'PROMT.md'
-  ) {
-    return 'handoff';
+  if (repoPath.startsWith('tools/') || repoPath.startsWith('.github/')) {
+    return 'tools';
   }
   if (repoPath.startsWith('src/')) {
     return 'src';
@@ -127,12 +111,7 @@ function fileNameFromPath(path: string): string {
   return idx >= 0 ? path.slice(idx + 1) : path;
 }
 
-export const CURRENT_PROJECT_TASK: string =
-  typeof (stateJson as { task?: unknown }).task === 'string'
-    ? (stateJson as { task: string }).task
-    : 'snapshot';
-
-export const DEFAULT_GITHUB_ARCHIVE_NAME = `Universal3DHub-GitHub-${CURRENT_PROJECT_TASK}.zip`;
+export const DEFAULT_GITHUB_ARCHIVE_NAME = 'Universal3DHub-GitHub.zip';
 
 export function getProjectFiles(): ProjectFileEntry[] {
   const entries: ProjectFileEntry[] = [];

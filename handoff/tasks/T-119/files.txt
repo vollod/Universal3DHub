@@ -1,2 +1,0 @@
-Universal3DHub/Universal3DHub/Services/TexturePipelineService.cs
-Universal3DHub/Universal3DHub/Services/LiveBridgeService.cs

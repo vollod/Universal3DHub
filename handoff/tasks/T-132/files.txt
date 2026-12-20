@@ -1,4 +1,0 @@
-Scripts/i23d_worker.py
-Scripts/comfyui_image_to_3d_workflow.json
-Scripts/comfyui_hy3d_quality.json
-Scripts/comfyui_hy3d_fast.json

@@ -65,7 +65,10 @@ public sealed class ImageTo3dPipelineTests : IDisposable
             var result = _handler(executablePath, arguments);
             if (!string.IsNullOrEmpty(result.StandardOutput))
             {
-                onOutputLine?.Invoke(result.StandardOutput);
+                foreach (var line in result.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    onOutputLine?.Invoke(line);
+                }
             }
             return Task.FromResult(result);
         }
@@ -299,6 +302,7 @@ public sealed class ImageTo3dPipelineTests : IDisposable
             var reportPath = GetArgValue(args, "--report");
             var specPath = GetArgValue(args, "--spec");
             var spec = I23dSpec.LoadFromFile(specPath);
+            Assert.Equal(I23dSpecStatus.Approved, spec.Status);
             var report = new I23dReport
             {
                 SpecId = spec.SpecId,
@@ -638,5 +642,391 @@ public sealed class ImageTo3dPipelineTests : IDisposable
             isAgentLoopEnabled: true,
             latestUserPrompt: "Создай 3D объект по фото через generate_object_from_image");
         Assert.Contains("skills/creative_i23d_generation.md", prompt, StringComparison.Ordinal);
+    }
+
+    private sealed class LmStudioV1StubHandler : HttpMessageHandler
+    {
+        private bool _unloaded;
+        public List<string> Requests { get; } = [];
+        public List<string> UnloadBodies { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri?.AbsolutePath ?? string.Empty;
+            Requests.Add($"{request.Method} {path}");
+
+            if (request.Method == HttpMethod.Get && path == "/api/v1/models")
+            {
+                var modelsJson = _unloaded
+                    ? """{"models":[{"type":"llm","key":"qwen3.8-4b","loaded_instances":[]}]}"""
+                    : """{"models":[{"type":"llm","key":"qwen3.8-4b","loaded_instances":[{"id":"qwen3.8-4b-empero"}]}]}""";
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(modelsJson, Encoding.UTF8, "application/json")
+                };
+            }
+
+            if (request.Method == HttpMethod.Post && path == "/api/v1/models/unload")
+            {
+                var body = request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync(cancellationToken);
+                UnloadBodies.Add(body);
+                _unloaded = true;
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"instance_id":"qwen3.8-4b-empero"}""", Encoding.UTF8, "application/json")
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        }
+    }
+
+    [Fact]
+    public async Task UnloadVramWithReportAsync_LmStudioV1_UnloadsViaV1ApiWithoutOllamaEndpoints()
+    {
+        var runner = new FakeProcessRunner();
+        using var handler = new LmStudioV1StubHandler();
+        using var localAi = new LocalAiService(runner, handler);
+        var settings = new AppSettings
+        {
+            LocalAiBaseUrl = "http://127.0.0.1:1234/v1",
+            UnloadModelBeforeHeavy3DStep = true
+        };
+
+        var result = await localAi.UnloadVramWithReportAsync(settings, VramWorkloadKind.Heavy3DStep);
+
+        Assert.True(result.Ok, result.Message);
+        Assert.True(result.VerifiedEmpty);
+        Assert.Equal("LmStudioV1", result.BackendUsed);
+        Assert.Contains("qwen3.8-4b-empero", result.UnloadedModels);
+        Assert.Single(handler.UnloadBodies);
+        Assert.Contains("qwen3.8-4b-empero", handler.UnloadBodies[0], StringComparison.Ordinal);
+        Assert.DoesNotContain(handler.Requests, r => r.Contains("/api/ps", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(handler.Requests, r => r.Contains("/api/generate", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(0, runner.RunCalls);
+    }
+
+    private sealed class MultiBackendAiStubHandler : HttpMessageHandler
+    {
+        private bool _ollamaUnloaded;
+        public List<string> Requests { get; } = [];
+        public List<string> ChatModels { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri?.AbsolutePath ?? string.Empty;
+            var port = request.RequestUri?.Port ?? 80;
+            Requests.Add($"{request.Method} :{port}{path}");
+
+            if (port == 5055 && request.Method == HttpMethod.Post && path == "/v1/unload")
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"unloaded":["agent-orchestrator-auto"]}""", Encoding.UTF8, "application/json")
+                };
+            }
+
+            if (port == 11434)
+            {
+                if (request.Method == HttpMethod.Get && path == "/api/ps")
+                {
+                    var json = _ollamaUnloaded
+                        ? """{"models":[]}"""
+                        : """{"models":[{"name":"qwen2.5-coder:14b","model":"qwen2.5-coder:14b"}]}""";
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(json, Encoding.UTF8, "application/json")
+                    };
+                }
+
+                if (request.Method == HttpMethod.Post && path == "/api/generate")
+                {
+                    _ollamaUnloaded = true;
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("""{"done":true,"done_reason":"unload"}""", Encoding.UTF8, "application/json")
+                    };
+                }
+            }
+
+            if (port == 8080)
+            {
+                if (request.Method == HttpMethod.Get && path == "/v1/models")
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("""{"data":[{"id":"qwen4-35b-a3b"}]}""", Encoding.UTF8, "application/json")
+                    };
+                }
+
+                if (request.Method == HttpMethod.Post && path == "/v1/chat/completions")
+                {
+                    var body = request.Content is null ? "{}" : await request.Content.ReadAsStringAsync(cancellationToken);
+                    using var doc = JsonDocument.Parse(body);
+                    if (doc.RootElement.TryGetProperty("model", out var modelProp))
+                    {
+                        ChatModels.Add(modelProp.GetString() ?? string.Empty);
+                    }
+
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("""{"choices":[{"message":{"content":"OK"}}]}""", Encoding.UTF8, "application/json")
+                    };
+                }
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        }
+    }
+
+    [Fact]
+    public async Task UnloadVramWithReportAsync_AgentOrchestrator5055_AutoResolvesUnloadEndpoint()
+    {
+        var runner = new FakeProcessRunner();
+        using var handler = new MultiBackendAiStubHandler();
+        using var localAi = new LocalAiService(runner, handler);
+        var settings = new AppSettings
+        {
+            LocalAiBaseUrl = "http://127.0.0.1:5055/v1",
+            CustomUnloadEndpointUrl = string.Empty,
+            UnloadModelBeforeHeavy3DStep = true
+        };
+
+        var result = await localAi.UnloadVramWithReportAsync(settings, VramWorkloadKind.Heavy3DStep);
+
+        Assert.True(result.Ok, result.Message);
+        Assert.Equal("CustomEndpoint", result.BackendUsed);
+        Assert.Contains("agent-orchestrator-auto", result.UnloadedModels);
+        Assert.Contains("POST :5055/v1/unload", handler.Requests);
+        Assert.Equal(0, runner.RunCalls);
+    }
+
+    [Fact]
+    public async Task UnloadVramWithReportAsync_OllamaWithStale5055CustomUrl_SkipsStaleUrlAndUnloadsOllama()
+    {
+        var runner = new FakeProcessRunner();
+        using var handler = new MultiBackendAiStubHandler();
+        using var localAi = new LocalAiService(runner, handler);
+        var settings = new AppSettings
+        {
+            LocalAiBaseUrl = "http://localhost:11434/v1",
+            CustomUnloadEndpointUrl = "http://127.0.0.1:5055/v1/unload",
+            UnloadModelBeforeHeavy3DStep = true
+        };
+
+        var result = await localAi.UnloadVramWithReportAsync(settings, VramWorkloadKind.Heavy3DStep);
+
+        Assert.True(result.Ok, result.Message);
+        Assert.True(result.VerifiedEmpty);
+        Assert.Equal("Ollama", result.BackendUsed);
+        Assert.Contains("qwen2.5-coder:14b", result.UnloadedModels);
+        Assert.DoesNotContain(handler.Requests, r => r.Contains(":5055", StringComparison.Ordinal));
+        Assert.Contains("POST :11434/api/generate", handler.Requests);
+        Assert.Equal(0, runner.RunCalls);
+    }
+
+    [Fact]
+    public async Task UnloadVramWithReportAsync_Strata8080_SkipsLmsCliWhenOpenAiEndpointReachable()
+    {
+        var runner = new FakeProcessRunner();
+        using var handler = new MultiBackendAiStubHandler();
+        using var localAi = new LocalAiService(runner, handler);
+        var settings = new AppSettings
+        {
+            LocalAiBaseUrl = "http://127.0.0.1:8080",
+            CustomUnloadEndpointUrl = string.Empty,
+            UnloadModelBeforeHeavy3DStep = true
+        };
+
+        var (connOk, connMsg) = await localAi.TestConnectionAsync(settings, CancellationToken.None);
+        Assert.True(connOk, connMsg);
+        Assert.Contains("qwen4-35b-a3b", connMsg);
+
+        var result = await localAi.UnloadVramWithReportAsync(settings, VramWorkloadKind.Heavy3DStep);
+
+        Assert.False(result.Ok);
+        Assert.Equal("OpenAiCompatible", result.BackendUsed);
+        Assert.Contains("GET :8080/v1/models", handler.Requests);
+        Assert.Equal(0, runner.RunCalls);
+    }
+
+    [Fact]
+    public async Task SendCopilotChatAsync_UsesTextModel_WhenOldScreenshotOutsideLast10Messages()
+    {
+        var runner = new FakeProcessRunner();
+        using var handler = new MultiBackendAiStubHandler();
+        using var localAi = new LocalAiService(runner, handler);
+        var settings = new AppSettings
+        {
+            LocalAiBaseUrl = "http://127.0.0.1:8080/v1",
+            TextModelName = "qwen4-35b-a3b",
+            VlmModelName = "qwen2.5-vl-7b-instruct"
+        };
+
+        var history = new List<CopilotChatMessage>
+        {
+            new() { Role = "user", Context = CopilotContext.General, RawText = "old screenshot", ScreenshotBase64 = "AAAA" }
+        };
+        for (var i = 0; i < 10; i++)
+        {
+            history.Add(new CopilotChatMessage { Role = "user", Context = CopilotContext.General, RawText = $"msg {i}" });
+        }
+
+        var reply = await localAi.SendCopilotChatAsync(history, "sys", settings, CancellationToken.None);
+        Assert.Equal("OK", reply);
+        Assert.Equal(["qwen4-35b-a3b"], handler.ChatModels);
+    }
+
+    [Fact]
+    public void TryParseWorkerProgressLine_ParsesStructuredNodeAndStepFields()
+    {
+        var jsonLine = """{"type":"progress","phase":"comfyui_step","progress":42.5,"message":"ComfyUI [1/2, seed=101]: Hy3DGenerateMesh — шаг 25/50 (0м 21с)","seed":101,"seedIndex":1,"seedTotal":2,"nodeId":"141","nodeName":"Hy3DGenerateMesh","step":25,"maxSteps":50,"elapsedSeconds":21.4}""";
+
+        var parsed = ImageTo3dService.TryParseWorkerProgressLine(jsonLine);
+
+        Assert.NotNull(parsed);
+        Assert.Equal("comfyui_step", parsed.Phase);
+        Assert.Equal(42.5, parsed.Percent);
+        Assert.Equal(101, parsed.Seed);
+        Assert.Equal(1, parsed.SeedIndex);
+        Assert.Equal(2, parsed.SeedTotal);
+        Assert.Equal("141", parsed.NodeId);
+        Assert.Equal("Hy3DGenerateMesh", parsed.NodeName);
+        Assert.Equal(25, parsed.Step);
+        Assert.Equal(50, parsed.MaxSteps);
+        Assert.Equal(21.4, parsed.ElapsedSeconds);
+    }
+
+    [Fact]
+    public async Task ExecutePlanSpecAsync_ForwardsStructuredProgressAndDeduplicatesNoisyLogLines()
+    {
+        var dummyMesh = Path.Combine(_tempDir, "chair.glb");
+        await File.WriteAllBytesAsync(dummyMesh, [1, 2, 3]);
+
+        var workerOutput = string.Join('\n',
+            """{"type":"progress","phase":"comfyui_node","progress":15.0,"message":"ComfyUI [1/1, seed=101]: Hy3DGenerateMesh","seed":101,"seedIndex":1,"seedTotal":1,"nodeId":"141","nodeName":"Hy3DGenerateMesh"}""",
+            """{"type":"progress","phase":"comfyui_step","progress":20.0,"message":"ComfyUI [1/1, seed=101]: Hy3DGenerateMesh — шаг 1/50","seed":101,"seedIndex":1,"seedTotal":1,"nodeId":"141","nodeName":"Hy3DGenerateMesh","step":1,"maxSteps":50}""",
+            """{"type":"progress","phase":"comfyui_step","progress":21.0,"message":"ComfyUI [1/1, seed=101]: Hy3DGenerateMesh — шаг 2/50","seed":101,"seedIndex":1,"seedTotal":1,"nodeId":"141","nodeName":"Hy3DGenerateMesh","step":2,"maxSteps":50}""",
+            """{"type":"progress","phase":"comfyui_step","progress":22.0,"message":"ComfyUI [1/1, seed=101]: Hy3DGenerateMesh — шаг 3/50","seed":101,"seedIndex":1,"seedTotal":1,"nodeId":"141","nodeName":"Hy3DGenerateMesh","step":3,"maxSteps":50}""",
+            """{"type":"progress","phase":"comfyui_step","progress":55.0,"message":"ComfyUI [1/1, seed=101]: Hy3DGenerateMesh — шаг 50/50","seed":101,"seedIndex":1,"seedTotal":1,"nodeId":"141","nodeName":"Hy3DGenerateMesh","step":50,"maxSteps":50}""",
+            """{"type":"progress","phase":"done","progress":100.0,"message":"Готово: выбран seed=101","seed":101}""");
+
+        var runner = new FakeProcessRunner((_, args) =>
+        {
+            var reportPath = GetArgValue(args, "--report");
+            var specPath = GetArgValue(args, "--spec");
+            var spec = I23dSpec.LoadFromFile(specPath);
+            var report = new I23dReport
+            {
+                SpecId = spec.SpecId,
+                JobId = spec.JobId,
+                Ok = true,
+                BackendUsed = "comfyui",
+                SelectedSeed = 101,
+                SelectedMeshPath = dummyMesh,
+                Candidates = [new I23dCandidateResult { Seed = 101, MeshPath = dummyMesh, QaScore = 1.0 }]
+            };
+            report.SaveToFile(reportPath);
+            return new ProcessExecutionResult(0, workerOutput, string.Empty, "python i23d_worker.py", true);
+        });
+
+        var service = new ImageTo3dService(runner);
+        var settings = new AppSettings
+        {
+            WorkspaceRoot = _tempDir,
+            I23dWorkerScriptPath = CreateDummyWorkerScript(),
+            UnloadAiBeforeI23dGeneration = false
+        };
+        var request = new ImageTo3dRequest
+        {
+            AssetName = "Chair",
+            ReferenceImagePath = CreateDummyReferenceImage(),
+            Seeds = [101]
+        };
+
+        var plan = await service.BuildPlanSpecAsync(request, settings, _tempDir);
+        ImageTo3dService.ApproveAndSaveSpec(plan.SpecPath);
+
+        var progressUpdates = new List<I23dProgressUpdate>();
+        var logs = new List<string>();
+        var exec = await service.ExecutePlanSpecAsync(
+            plan.SpecPath,
+            settings,
+            log: logs.Add,
+            onProgress: progressUpdates.Add);
+
+        Assert.True(exec.Ok, exec.Error);
+        // onProgress получает все шаги в реальном времени (включая шаг 2 и 3), а лог не спамится каждым шагом
+        Assert.Contains(progressUpdates, u => u.Phase == "worker_launch");
+        Assert.Contains(progressUpdates, u => u.Step == 2 && u.MaxSteps == 50);
+        Assert.Contains(progressUpdates, u => u.Step == 50 && u.Percent == 55.0);
+        Assert.Contains(progressUpdates, u => u.Phase == "done" && u.Percent == 100.0);
+        Assert.DoesNotContain(logs, l => l.Contains("шаг 2/50", StringComparison.Ordinal));
+        Assert.Contains(logs, l => l.Contains("шаг 50/50", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task GenerateObjectFromImageAsync_FileOnlySkipStationImport_DoesNotInvokeAnyEditorBridge()
+    {
+        var dummyMesh = Path.Combine(_tempDir, "chair_fileonly.glb");
+        await File.WriteAllBytesAsync(dummyMesh, [1, 2, 3, 4]);
+
+        var invokedPrograms = new List<string>();
+        var runner = new FakeProcessRunner((exe, args) =>
+        {
+            invokedPrograms.Add(Path.GetFileName(exe));
+            var reportPath = GetArgValue(args, "--report");
+            var specPath = GetArgValue(args, "--spec");
+            var spec = I23dSpec.LoadFromFile(specPath);
+            var report = new I23dReport
+            {
+                SpecId = spec.SpecId,
+                JobId = spec.JobId,
+                Ok = true,
+                BackendUsed = "comfyui",
+                SelectedSeed = 101,
+                SelectedMeshPath = dummyMesh,
+                Candidates = [new I23dCandidateResult { Seed = 101, MeshPath = dummyMesh, QaScore = 1.0 }]
+            };
+            report.SaveToFile(reportPath);
+            return new ProcessExecutionResult(0, "{\"type\":\"progress\",\"phase\":\"done\",\"progress\":100,\"message\":\"OK\"}", string.Empty, "python i23d_worker.py", true);
+        });
+
+        var bridge = new LiveBridgeService(runner);
+        var settings = new AppSettings
+        {
+            WorkspaceRoot = _tempDir,
+            I23dWorkerScriptPath = CreateDummyWorkerScript(),
+            UnloadAiBeforeI23dGeneration = false,
+            BlenderExePath = Path.Combine(_tempDir, "blender.exe"),
+            DazExePath = Path.Combine(_tempDir, "DAZStudio.exe")
+        };
+
+        var request = new ImageTo3dRequest
+        {
+            AssetName = "ChairFileOnly",
+            ReferenceImagePath = CreateDummyReferenceImage(),
+            ExportTarget = NodeType.DAZ,
+            SkipStationImport = true,
+            Seeds = [101]
+        };
+
+        var plan = await bridge.GenerateObjectFromImageAsync(request, settings, jobDir: _tempDir);
+        Assert.True(plan.Ok, plan.Error);
+        Assert.True(plan.Spec?.SkipStationImport);
+        Assert.Contains("Только файл", plan.Summary);
+
+        var exec = await bridge.GenerateObjectFromImageAsync(
+            request,
+            settings,
+            specPathToExecute: plan.SpecPath,
+            confirmApproved: true,
+            postImportStation: NodeType.DAZ,
+            jobDir: _tempDir);
+
+        Assert.True(exec.Ok, exec.Error);
+        Assert.Equal(1, runner.RunCalls); // только i23d_worker.py, без Blender/DAZ/Max
+        Assert.Equal(dummyMesh, exec.SelectedMeshPath);
+        Assert.Contains("Только файл", exec.Summary);
     }
 }

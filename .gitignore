@@ -8,6 +8,10 @@ coverage/
 !.env.example
 bin/
 obj/
+.vs/
+TestResults/
+*.user
+*.suo
 __pycache__/
 *.pyc
 logs/build.txt

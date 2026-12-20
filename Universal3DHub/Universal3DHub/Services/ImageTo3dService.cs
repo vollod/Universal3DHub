@@ -128,6 +128,7 @@ public sealed class ImageTo3dService
             },
             ExportTarget = request.DirectImportTo3dsMax ? NodeType.Max3ds : request.ExportTarget,
             DirectImportTo3dsMax = request.DirectImportTo3dsMax,
+            SkipStationImport = request.SkipStationImport,
             Backend = effectiveBackend,
             LowVramMode = request.LowVramMode && settings.I23dLowVramMode,
             CpuOffload = request.CpuOffload && settings.I23dCpuOffload,
@@ -205,7 +206,8 @@ public sealed class ImageTo3dService
         PipelineManifest? manifest = null,
         Action<string>? log = null,
         bool dryRun = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Action<I23dProgressUpdate>? onProgress = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(specPath);
         ArgumentNullException.ThrowIfNull(settings);
@@ -303,6 +305,12 @@ public sealed class ImageTo3dService
         // Однократная выгрузка LLM/VLM из VRAM перед пакетным запуском воркера (правило VRAM-дисциплины).
         if (!dryRun && settings.UnloadAiBeforeI23dGeneration && _localAiService is not null)
         {
+            onProgress?.Invoke(new I23dProgressUpdate
+            {
+                Phase = "vram_unload",
+                Percent = 2.0,
+                Message = "Выгрузка LLM/VLM из VRAM перед запуском генерации..."
+            });
             sink("[i23d] Однократная выгрузка LLM/VLM из VRAM перед пакетным запуском i23d_worker.py...");
             await _localAiService.UnloadVramWithReportAsync(
                 settings,
@@ -313,9 +321,8 @@ public sealed class ImageTo3dService
                 stepDetail: "i23d_worker_batch").ConfigureAwait(false);
         }
 
-        spec.Status = I23dSpecStatus.Running;
-        spec.SaveToFile(specPath);
-
+        // Не перезаписываем статус файла спеки в Running до старта воркера:
+        // Scripts/i23d_worker.py строго проверяет spec.status == "approved" перед запуском.
         var args = BuildWorkerArguments(
             workerScript,
             specPath,
@@ -327,14 +334,25 @@ public sealed class ImageTo3dService
         var resolvedWorkflow = ResolveWorkflowPath(settings, workerScript);
         var effectiveModel = ResolveEffectiveModelName(settings);
 
+        onProgress?.Invoke(new I23dProgressUpdate
+        {
+            Phase = "worker_launch",
+            Percent = 4.0,
+            Message = $"Запуск воркера ({spec.Seeds.Count.ToString(CultureInfo.InvariantCulture)} seeds, {Path.GetFileName(resolvedWorkflow)})..."
+        });
         sink($"[i23d] Запуск пакетного воркера ({spec.Seeds.Count.ToString(CultureInfo.InvariantCulture)} seeds, low_vram={spec.LowVramMode}, cpu_offload={spec.CpuOffload}, timeout={effectiveTimeout.ToString(CultureInfo.InvariantCulture)}s, workflow={Path.GetFileName(resolvedWorkflow)}, model={effectiveModel}): {commandPreview}");
 
+        var logDedupState = new ProgressLogDedupState();
+        var workerEnv = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["PYTHONUNBUFFERED"] = "1"
+        };
         var procRes = await _processRunner.RunAsync(
             pythonExe,
             args,
             outputDir,
-            environmentVariables: null,
-            onOutputLine: line => ForwardWorkerProgress(line, sink),
+            environmentVariables: workerEnv,
+            onOutputLine: line => ForwardWorkerProgress(line, sink, onProgress, logDedupState),
             onErrorLine: line => { if (!string.IsNullOrWhiteSpace(line)) sink($"[i23d:stderr] {line}"); },
             timeoutCts.Token).ConfigureAwait(false);
 
@@ -986,29 +1004,135 @@ public sealed class ImageTo3dService
         return candidateName;
     }
 
-    private static void ForwardWorkerProgress(string line, Action<string> sink)
+    private sealed class ProgressLogDedupState
+    {
+        public string LastWaitKey { get; set; } = string.Empty;
+        public DateTime LastWaitLoggedUtc { get; set; } = DateTime.MinValue;
+        public string LastStepNodeKey { get; set; } = string.Empty;
+        public int LastStepBucket { get; set; } = -1;
+    }
+
+    public static I23dProgressUpdate? TryParseWorkerProgressLine(string? line)
+    {
+        if (string.IsNullOrWhiteSpace(line))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(line);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("message", out var msgProp) || msgProp.ValueKind != JsonValueKind.String)
+            {
+                return null;
+            }
+
+            var phase = root.TryGetProperty("phase", out var phaseProp) && phaseProp.ValueKind == JsonValueKind.String
+                ? phaseProp.GetString() ?? string.Empty
+                : string.Empty;
+            var pct = root.TryGetProperty("progress", out var pctProp) && pctProp.TryGetDouble(out var p)
+                ? Math.Clamp(p, 0.0, 100.0)
+                : 0.0;
+            long? seed = root.TryGetProperty("seed", out var seedProp) && seedProp.TryGetInt64(out var s) ? s : null;
+            int? seedIdx = root.TryGetProperty("seedIndex", out var siProp) && siProp.TryGetInt32(out var si) ? si : null;
+            int? seedTotal = root.TryGetProperty("seedTotal", out var stProp) && stProp.TryGetInt32(out var st) ? st : null;
+            var nodeId = root.TryGetProperty("nodeId", out var nidProp) && nidProp.ValueKind == JsonValueKind.String
+                ? nidProp.GetString() ?? string.Empty
+                : string.Empty;
+            var nodeName = root.TryGetProperty("nodeName", out var nnProp) && nnProp.ValueKind == JsonValueKind.String
+                ? nnProp.GetString() ?? string.Empty
+                : string.Empty;
+            int? step = root.TryGetProperty("step", out var stepProp) && stepProp.TryGetInt32(out var sv) ? sv : null;
+            int? maxSteps = root.TryGetProperty("maxSteps", out var msProp) && msProp.TryGetInt32(out var mv) ? mv : null;
+            double? elapsed = root.TryGetProperty("elapsedSeconds", out var elProp) && elProp.TryGetDouble(out var ev) ? ev : null;
+
+            return new I23dProgressUpdate
+            {
+                Phase = phase,
+                Percent = pct,
+                Message = msgProp.GetString() ?? string.Empty,
+                Seed = seed,
+                SeedIndex = seedIdx,
+                SeedTotal = seedTotal,
+                NodeId = nodeId,
+                NodeName = nodeName,
+                Step = step,
+                MaxSteps = maxSteps,
+                ElapsedSeconds = elapsed
+            };
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static void ForwardWorkerProgress(
+        string line,
+        Action<string> sink,
+        Action<I23dProgressUpdate>? onProgress = null,
+        ProgressLogDedupState? dedup = null)
     {
         if (string.IsNullOrWhiteSpace(line))
         {
             return;
         }
 
-        try
+        var parsed = TryParseWorkerProgressLine(line);
+        if (parsed is not null)
         {
-            using var doc = JsonDocument.Parse(line);
-            if (doc.RootElement.ValueKind == JsonValueKind.Object
-                && doc.RootElement.TryGetProperty("message", out var msgProp))
+            onProgress?.Invoke(parsed);
+
+            var shouldLog = true;
+            if (dedup is not null)
             {
-                var pct = doc.RootElement.TryGetProperty("progress", out var pctProp) && pctProp.TryGetDouble(out var p)
-                    ? $"{p.ToString("0", CultureInfo.InvariantCulture)}%"
-                    : string.Empty;
-                sink($"[i23d {pct}] {msgProp.GetString()}");
-                return;
+                if (string.Equals(parsed.Phase, "comfyui_wait", StringComparison.OrdinalIgnoreCase))
+                {
+                    var key = $"{parsed.Seed?.ToString(CultureInfo.InvariantCulture)}|{parsed.NodeName}";
+                    var now = DateTime.UtcNow;
+                    if (string.Equals(dedup.LastWaitKey, key, StringComparison.Ordinal)
+                        && (now - dedup.LastWaitLoggedUtc).TotalSeconds < 15.0)
+                    {
+                        shouldLog = false;
+                    }
+                    else
+                    {
+                        dedup.LastWaitKey = key;
+                        dedup.LastWaitLoggedUtc = now;
+                    }
+                }
+                else if (string.Equals(parsed.Phase, "comfyui_step", StringComparison.OrdinalIgnoreCase)
+                         && parsed is { Step: int curStep, MaxSteps: > 0 and int totalSteps })
+                {
+                    var nodeKey = $"{parsed.Seed?.ToString(CultureInfo.InvariantCulture)}|{parsed.NodeName}|{totalSteps}";
+                    var bucket = curStep >= totalSteps ? 4 : Math.Clamp((curStep * 4) / totalSteps, 0, 3);
+                    if (!string.Equals(dedup.LastStepNodeKey, nodeKey, StringComparison.Ordinal))
+                    {
+                        dedup.LastStepNodeKey = nodeKey;
+                        dedup.LastStepBucket = bucket;
+                    }
+                    else if (curStep > 1 && curStep < totalSteps && bucket == dedup.LastStepBucket)
+                    {
+                        shouldLog = false;
+                    }
+                    else
+                    {
+                        dedup.LastStepBucket = bucket;
+                    }
+                }
             }
-        }
-        catch
-        {
-            // Обычная текстовая строка лога.
+
+            if (shouldLog)
+            {
+                sink($"[i23d {parsed.Percent.ToString("0", CultureInfo.InvariantCulture)}%] {parsed.Message}");
+            }
+            return;
         }
 
         sink($"[i23d] {line}");

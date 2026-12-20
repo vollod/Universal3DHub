@@ -87,7 +87,10 @@ public sealed partial class LocalAiService : IDisposable
 
             if (!res.IsSuccessStatusCode)
             {
-                return (false, $"HTTP {(int)res.StatusCode}: {body}");
+                var hint = res.StatusCode == System.Net.HttpStatusCode.Unauthorized
+                    ? " (Проверьте API-ключ: для AgentOrchestrator введите AO_LOCAL_API_KEY в Настройки -> API-ключ)"
+                    : string.Empty;
+                return (false, $"HTTP {(int)res.StatusCode}{hint}: {body}");
             }
 
             var modelIds = ExtractModelIds(body);
@@ -171,7 +174,10 @@ public sealed partial class LocalAiService : IDisposable
 
         if (!response.IsSuccessStatusCode)
         {
-            throw new HttpRequestException($"LocalAI вернул ошибку HTTP {(int)response.StatusCode}: {rawBody}");
+            var hint = response.StatusCode == System.Net.HttpStatusCode.Unauthorized
+                ? " (Проверьте API-ключ: для AgentOrchestrator введите AO_LOCAL_API_KEY в Настройки -> API-ключ)"
+                : string.Empty;
+            throw new HttpRequestException($"LocalAI вернул ошибку HTTP {(int)response.StatusCode}{hint}: {rawBody}");
         }
 
         var completion = JsonSerializer.Deserialize<OpenAiChatCompletionResponse>(rawBody, JsonOptions);
@@ -190,7 +196,8 @@ public sealed partial class LocalAiService : IDisposable
         string? modelOverride = null)
     {
         var baseUrl = NormalizeBaseUrl(settings.LocalAiBaseUrl);
-        var hasAnyImage = history.Any(m => m.HasScreenshot);
+        var recentHistory = history.TakeLast(10).ToList();
+        var hasAnyImage = recentHistory.Any(m => m.HasScreenshot);
         var model = !string.IsNullOrWhiteSpace(modelOverride) && !hasAnyImage
             ? modelOverride
             : (hasAnyImage ? settings.VlmModelName : settings.TextModelName);
@@ -200,7 +207,7 @@ public sealed partial class LocalAiService : IDisposable
             new() { Role = "system", Content = systemPrompt }
         };
 
-        foreach (var msg in history.TakeLast(10))
+        foreach (var msg in recentHistory)
         {
             if (msg.IsUser && msg.HasScreenshot)
             {
@@ -270,12 +277,13 @@ public sealed partial class LocalAiService : IDisposable
         string? modelOverride = null)
     {
         var baseUrl = NormalizeBaseUrl(settings.LocalAiBaseUrl);
-        var hasAnyImage = history.Any(m => m.HasScreenshot);
+        var recentHistory = history.TakeLast(10).ToList();
+        var hasAnyImage = recentHistory.Any(m => m.HasScreenshot);
         var model = !string.IsNullOrWhiteSpace(modelOverride) && !hasAnyImage
             ? modelOverride
             : (hasAnyImage ? settings.VlmModelName : settings.TextModelName);
 
-        var messages = BuildCopilotOpenAiMessages(history, systemPrompt, activeContext);
+        var messages = BuildCopilotOpenAiMessages(recentHistory, systemPrompt, activeContext);
         var payload = new OpenAiChatRequest
         {
             Model = model,
@@ -682,10 +690,34 @@ public sealed partial class LocalAiService : IDisposable
 
         try
         {
-            // 1. Пользовательский endpoint выгрузки (например Agent Orchestrator /v1/unload) с повтором при сбое
+            var normalizedBaseUrl = NormalizeBaseUrl(settings.LocalAiBaseUrl);
+            var hasBaseUri = Uri.TryCreate(normalizedBaseUrl, UriKind.Absolute, out var uri);
+
+            // 1. Пользовательский endpoint выгрузки (например Agent Orchestrator /v1/unload) с автоопределением :5055
+            string? effectiveUnloadUrl = null;
             if (!string.IsNullOrWhiteSpace(settings.CustomUnloadEndpointUrl))
             {
-                var customUrl = settings.CustomUnloadEndpointUrl.Trim();
+                var trimmedCustom = settings.CustomUnloadEndpointUrl.Trim();
+                if (Uri.TryCreate(trimmedCustom, UriKind.Absolute, out var customUri)
+                    && customUri.Port == 5055
+                    && hasBaseUri
+                    && uri!.Port != 5055)
+                {
+                    log($"[VRAM] Пропущен устаревший CustomUnloadEndpointUrl (:5055), т.к. активный Base URL указывает на :{uri.Port}.");
+                }
+                else
+                {
+                    effectiveUnloadUrl = trimmedCustom;
+                }
+            }
+            else if (hasBaseUri && uri!.Port == 5055)
+            {
+                effectiveUnloadUrl = $"{normalizedBaseUrl}/unload";
+            }
+
+            if (!string.IsNullOrWhiteSpace(effectiveUnloadUrl))
+            {
+                var customUrl = effectiveUnloadUrl;
                 Exception? lastEx = null;
                 for (var attempt = 1; attempt <= 2; attempt++)
                 {
@@ -736,7 +768,7 @@ public sealed partial class LocalAiService : IDisposable
                 return new VramUnloadResult(false, true, false, "CustomEndpoint", failMsg, unloadedModels, DateTimeOffset.UtcNow);
             }
 
-            if (Uri.TryCreate(NormalizeBaseUrl(settings.LocalAiBaseUrl), UriKind.Absolute, out var uri))
+            if (hasBaseUri && uri is not null)
             {
                 if (uri.Host.EndsWith(".openai.com", StringComparison.OrdinalIgnoreCase)
                     || uri.Host.Equals("api.anthropic.com", StringComparison.OrdinalIgnoreCase))
@@ -748,73 +780,134 @@ public sealed partial class LocalAiService : IDisposable
 
                 var rootUrl = $"{uri.Scheme}://{uri.Authority}";
 
-                // 2. Попытка проверки /api/ps и выгрузки для Ollama (POST /api/generate с keep_alive = 0)
-                var (ollamaReachable, runningOllamaModels) = await ProbeOllamaRunningModelsAsync(rootUrl, ct).ConfigureAwait(false);
-                var ollamaTargets = runningOllamaModels
-                    .Concat([settings.TextModelName, settings.VlmModelName])
-                    .Where(m => !string.IsNullOrWhiteSpace(m))
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToList();
-
-                var anyOllamaSuccess = false;
-                foreach (var modelName in ollamaTargets)
+                // 2a. Проверяем LM Studio REST API v1 (/api/v1/models и POST /api/v1/models/unload)
+                var lmV1 = await ProbeLmStudioV1Async(rootUrl, settings.LocalAiApiKey, ct).ConfigureAwait(false);
+                if (lmV1.IsLmStudio)
                 {
-                    try
+                    if (lmV1.LoadedInstanceIds.Count == 0)
                     {
-                        var ollamaBody = JsonSerializer.Serialize(new { model = modelName, keep_alive = 0 });
-                        using var ollamaReq = new HttpRequestMessage(HttpMethod.Post, $"{rootUrl}/api/generate")
+                        const string emptyMsg = "[VRAM] В LM Studio нет загруженных моделей (VRAM свободна).";
+                        log(emptyMsg);
+                        return new VramUnloadResult(true, false, true, "LmStudioV1", emptyMsg, unloadedModels, DateTimeOffset.UtcNow);
+                    }
+
+                    var anyV1Unloaded = false;
+                    foreach (var instanceId in lmV1.LoadedInstanceIds)
+                    {
+                        if (await UnloadLmStudioV1InstanceAsync(rootUrl, settings.LocalAiApiKey, instanceId, ct).ConfigureAwait(false))
                         {
-                            Content = new StringContent(ollamaBody, Encoding.UTF8, "application/json")
-                        };
-                        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                        cts.CancelAfter(TimeSpan.FromSeconds(5));
-                        using var ollamaRes = await _httpClient.SendAsync(ollamaReq, cts.Token).ConfigureAwait(false);
-                        if (ollamaRes.IsSuccessStatusCode)
-                        {
-                            anyOllamaSuccess = true;
-                            if (!unloadedModels.Contains(modelName, StringComparer.OrdinalIgnoreCase))
+                            anyV1Unloaded = true;
+                            if (!unloadedModels.Contains(instanceId, StringComparer.OrdinalIgnoreCase))
                             {
-                                unloadedModels.Add(modelName);
+                                unloadedModels.Add(instanceId);
                             }
-                            log($"[VRAM] Модель {modelName} выгружена через Ollama API (keep_alive=0).");
+                            log($"[VRAM] Модель '{instanceId}' выгружена через LM Studio API v1.");
                         }
                     }
-                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+
+                    if (anyV1Unloaded)
                     {
-                        throw;
-                    }
-                    catch
-                    {
-                        // Не Ollama или сервер недоступен — переходим к следующему кандидату / LM Studio CLI
+                        await Task.Delay(120, ct).ConfigureAwait(false);
+                        var postV1 = await ProbeLmStudioV1Async(rootUrl, settings.LocalAiApiKey, ct).ConfigureAwait(false);
+                        if (postV1.IsLmStudio && postV1.LoadedInstanceIds.Count == 0)
+                        {
+                            var msg = $"[VRAM] LM Studio VRAM подтверждено пуста ({unloadedModels.Count} выгружено перед {workload}).";
+                            log(msg);
+                            return new VramUnloadResult(true, true, true, "LmStudioV1", msg, unloadedModels, DateTimeOffset.UtcNow);
+                        }
                     }
                 }
 
-                if (ollamaReachable || anyOllamaSuccess)
-                {
-                    await Task.Delay(120, ct).ConfigureAwait(false);
-                    var (postReachable, remainingOllama) = await ProbeOllamaRunningModelsAsync(rootUrl, ct).ConfigureAwait(false);
-                    if (postReachable && remainingOllama.Count == 0)
-                    {
-                        var msg = $"[VRAM] Ollama VRAM подтверждено пуста ({unloadedModels.Count} выгружено перед {workload}).";
-                        log(msg);
-                        return new VramUnloadResult(true, true, true, "Ollama", msg, unloadedModels, DateTimeOffset.UtcNow);
-                    }
-
-                    if (anyOllamaSuccess)
-                    {
-                        var msg = $"[VRAM] Команда keep_alive=0 для Ollama выполнена (осталось активных: {remainingOllama.Count}).";
-                        log(msg);
-                        return new VramUnloadResult(remainingOllama.Count == 0, true, remainingOllama.Count == 0, "Ollama", msg, unloadedModels, DateTimeOffset.UtcNow);
-                    }
-                }
-
-                // 2b. Проверяем LM Studio REST API (/api/v0/models), чтобы знать, какие модели реально загружены
-                var lmStudioLoaded = await ProbeLmStudioLoadedModelsAsync(rootUrl, settings.LocalAiApiKey, ct).ConfigureAwait(false);
+                // 2b. Проверяем LM Studio REST API v0 (/api/v0/models), чтобы знать, что это LM Studio и какие модели загружены
+                var (lmV0Reachable, lmStudioLoaded) = await ProbeLmStudioV0LoadedModelsAsync(rootUrl, settings.LocalAiApiKey, ct).ConfigureAwait(false);
                 foreach (var loadedModel in lmStudioLoaded)
                 {
                     if (!unloadedModels.Contains(loadedModel, StringComparer.OrdinalIgnoreCase))
                     {
                         unloadedModels.Add(loadedModel);
+                    }
+                }
+
+                if (lmV0Reachable && lmStudioLoaded.Count == 0)
+                {
+                    const string emptyV0Msg = "[VRAM] В LM Studio нет загруженных моделей (VRAM свободна).";
+                    log(emptyV0Msg);
+                    return new VramUnloadResult(true, false, true, "LmStudioV0", emptyV0Msg, unloadedModels, DateTimeOffset.UtcNow);
+                }
+
+                // 2c. Проверяем Ollama (/api/ps) и выгружаем (keep_alive = 0) ТОЛЬКО если это действительно Ollama (не LM Studio)
+                if (!lmV1.IsLmStudio && !lmV0Reachable)
+                {
+                    var (ollamaReachable, runningOllamaModels) = await ProbeOllamaRunningModelsAsync(rootUrl, ct).ConfigureAwait(false);
+                    if (ollamaReachable)
+                    {
+                        if (runningOllamaModels.Count == 0)
+                        {
+                            const string emptyOllamaMsg = "[VRAM] Ollama VRAM подтверждено пуста (активных моделей: 0).";
+                            log(emptyOllamaMsg);
+                            return new VramUnloadResult(true, false, true, "Ollama", emptyOllamaMsg, unloadedModels, DateTimeOffset.UtcNow);
+                        }
+
+                        var anyOllamaSuccess = false;
+                        foreach (var modelName in runningOllamaModels.Distinct(StringComparer.OrdinalIgnoreCase))
+                        {
+                            try
+                            {
+                                var ollamaBody = JsonSerializer.Serialize(new { model = modelName, keep_alive = 0 });
+                                using var ollamaReq = new HttpRequestMessage(HttpMethod.Post, $"{rootUrl}/api/generate")
+                                {
+                                    Content = new StringContent(ollamaBody, Encoding.UTF8, "application/json")
+                                };
+                                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                                cts.CancelAfter(TimeSpan.FromSeconds(10));
+                                using var ollamaRes = await _httpClient.SendAsync(ollamaReq, cts.Token).ConfigureAwait(false);
+                                if (ollamaRes.IsSuccessStatusCode)
+                                {
+                                    anyOllamaSuccess = true;
+                                    if (!unloadedModels.Contains(modelName, StringComparer.OrdinalIgnoreCase))
+                                    {
+                                        unloadedModels.Add(modelName);
+                                    }
+                                    log($"[VRAM] Модель {modelName} выгружена через Ollama API (keep_alive=0).");
+                                }
+                            }
+                            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                            {
+                                throw;
+                            }
+                            catch
+                            {
+                                // Ошибка выгрузки конкретной модели Ollama — переходим к следующей
+                            }
+                        }
+
+                        if (anyOllamaSuccess)
+                        {
+                            await Task.Delay(120, ct).ConfigureAwait(false);
+                            var (postReachable, remainingOllama) = await ProbeOllamaRunningModelsAsync(rootUrl, ct).ConfigureAwait(false);
+                            if (postReachable && remainingOllama.Count == 0)
+                            {
+                                var msg = $"[VRAM] Ollama VRAM подтверждено пуста ({unloadedModels.Count} выгружено перед {workload}).";
+                                log(msg);
+                                return new VramUnloadResult(true, true, true, "Ollama", msg, unloadedModels, DateTimeOffset.UtcNow);
+                            }
+
+                            var partialMsg = $"[VRAM] Команда keep_alive=0 для Ollama выполнена (осталось активных: {remainingOllama.Count}).";
+                            log(partialMsg);
+                            return new VramUnloadResult(remainingOllama.Count == 0, true, remainingOllama.Count == 0, "Ollama", partialMsg, unloadedModels, DateTimeOffset.UtcNow);
+                        }
+
+                        const string ollamaFailMsg = "[VRAM] Не удалось выгрузить активные модели Ollama через /api/generate (keep_alive=0).";
+                        log(ollamaFailMsg);
+                        return new VramUnloadResult(false, true, false, "Ollama", ollamaFailMsg, unloadedModels, DateTimeOffset.UtcNow);
+                    }
+
+                    // 2d. Если это не LM Studio и не Ollama, но /v1/models отвечает (например Strata :8080 / llama.cpp / vLLM), не запускаем LM Studio CLI (`lms`)
+                    if (uri.Port != 1234 && await ProbeOpenAiModelsReachableAsync(normalizedBaseUrl, settings.LocalAiApiKey, ct).ConfigureAwait(false))
+                    {
+                        var genericMsg = $"[VRAM] Сервер {normalizedBaseUrl} отвечает по OpenAI API, но не поддерживает авто-выгрузку LM Studio/Ollama. При наличии endpoint выгрузки укажите его в 'Custom VRAM Unload URL'.";
+                        log(genericMsg);
+                        return new VramUnloadResult(false, false, false, "OpenAiCompatible", genericMsg, unloadedModels, DateTimeOffset.UtcNow);
                     }
                 }
             }
@@ -877,6 +970,83 @@ public sealed partial class LocalAiService : IDisposable
         }
     }
 
+    private async Task<(bool IsLmStudio, List<string> LoadedInstanceIds)> ProbeLmStudioV1Async(string rootUrl, string apiKey, CancellationToken ct)
+    {
+        var loadedInstances = new List<string>();
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"{rootUrl}/api/v1/models");
+            AttachAuthHeader(req, apiKey);
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(2));
+            using var res = await _httpClient.SendAsync(req, cts.Token).ConfigureAwait(false);
+            if (!res.IsSuccessStatusCode)
+            {
+                return (false, loadedInstances);
+            }
+
+            var body = await res.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(body);
+            if (!doc.RootElement.TryGetProperty("models", out var modelsProp) || modelsProp.ValueKind != JsonValueKind.Array)
+            {
+                return (false, loadedInstances);
+            }
+
+            foreach (var modelItem in modelsProp.EnumerateArray())
+            {
+                if (modelItem.ValueKind != JsonValueKind.Object)
+                {
+                    continue;
+                }
+
+                if (modelItem.TryGetProperty("loaded_instances", out var instArray) && instArray.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var inst in instArray.EnumerateArray())
+                    {
+                        var id = inst.TryGetProperty("id", out var idProp) && idProp.ValueKind == JsonValueKind.String
+                            ? idProp.GetString()
+                            : null;
+                        if (!string.IsNullOrWhiteSpace(id) && !loadedInstances.Contains(id, StringComparer.OrdinalIgnoreCase))
+                        {
+                            loadedInstances.Add(id);
+                        }
+                    }
+                }
+            }
+
+            return (true, loadedInstances);
+        }
+        catch
+        {
+            return (false, loadedInstances);
+        }
+    }
+
+    private async Task<bool> UnloadLmStudioV1InstanceAsync(string rootUrl, string apiKey, string instanceId, CancellationToken ct)
+    {
+        try
+        {
+            var body = JsonSerializer.Serialize(new { instance_id = instanceId });
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{rootUrl}/api/v1/models/unload")
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json")
+            };
+            AttachAuthHeader(req, apiKey);
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(10));
+            using var res = await _httpClient.SendAsync(req, cts.Token).ConfigureAwait(false);
+            return res.IsSuccessStatusCode;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private async Task<(bool Reachable, List<string> RunningModels)> ProbeOllamaRunningModelsAsync(string rootUrl, CancellationToken ct)
     {
         var running = new List<string>();
@@ -924,7 +1094,7 @@ public sealed partial class LocalAiService : IDisposable
         }
     }
 
-    private async Task<List<string>> ProbeLmStudioLoadedModelsAsync(string rootUrl, string apiKey, CancellationToken ct)
+    private async Task<(bool Reachable, List<string> LoadedModels)> ProbeLmStudioV0LoadedModelsAsync(string rootUrl, string apiKey, CancellationToken ct)
     {
         var loaded = new List<string>();
         try
@@ -936,7 +1106,7 @@ public sealed partial class LocalAiService : IDisposable
             using var res = await _httpClient.SendAsync(req, cts.Token).ConfigureAwait(false);
             if (!res.IsSuccessStatusCode)
             {
-                return loaded;
+                return (false, loaded);
             }
 
             var body = await res.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
@@ -961,6 +1131,7 @@ public sealed partial class LocalAiService : IDisposable
                         loaded.Add(id);
                     }
                 }
+                return (true, loaded);
             }
         }
         catch
@@ -968,7 +1139,7 @@ public sealed partial class LocalAiService : IDisposable
             // LM Studio v0 REST endpoint опционален
         }
 
-        return loaded;
+        return (false, loaded);
     }
 
     private static void CollectCustomUnloadedModels(string jsonBody, List<string> target)
@@ -1097,22 +1268,53 @@ public sealed partial class LocalAiService : IDisposable
                 """;
     }
 
+    private async Task<bool> ProbeOpenAiModelsReachableAsync(string normalizedBaseUrl, string apiKey, CancellationToken ct)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"{normalizedBaseUrl}/models");
+            AttachAuthHeader(req, apiKey);
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(2));
+            using var res = await _httpClient.SendAsync(req, cts.Token).ConfigureAwait(false);
+            return res.IsSuccessStatusCode;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static List<string> ExtractModelIds(string jsonBody)
     {
         var ids = new List<string>();
         try
         {
             using var doc = JsonDocument.Parse(jsonBody);
-            if (doc.RootElement.TryGetProperty("data", out var dataProp) && dataProp.ValueKind == JsonValueKind.Array)
+            foreach (var arrayPropName in new[] { "data", "models" })
             {
-                foreach (var item in dataProp.EnumerateArray())
+                if (!doc.RootElement.TryGetProperty(arrayPropName, out var arrProp) || arrProp.ValueKind != JsonValueKind.Array)
                 {
-                    if (item.TryGetProperty("id", out var idProp) && idProp.ValueKind == JsonValueKind.String)
+                    continue;
+                }
+
+                foreach (var item in arrProp.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object)
                     {
-                        var val = idProp.GetString();
-                        if (!string.IsNullOrWhiteSpace(val))
+                        continue;
+                    }
+
+                    foreach (var field in new[] { "id", "name", "model" })
+                    {
+                        if (item.TryGetProperty(field, out var idProp) && idProp.ValueKind == JsonValueKind.String)
                         {
-                            ids.Add(val);
+                            var val = idProp.GetString();
+                            if (!string.IsNullOrWhiteSpace(val) && !ids.Contains(val, StringComparer.OrdinalIgnoreCase))
+                            {
+                                ids.Add(val);
+                            }
+                            break;
                         }
                     }
                 }
@@ -1125,7 +1327,15 @@ public sealed partial class LocalAiService : IDisposable
         return ids;
     }
 
-    private static string NormalizeBaseUrl(string raw) => raw.Trim().TrimEnd('/');
+    private static string NormalizeBaseUrl(string raw)
+    {
+        var trimmed = (raw ?? string.Empty).Trim().TrimEnd('/');
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) && uri.AbsolutePath == "/")
+        {
+            return $"{trimmed}/v1";
+        }
+        return trimmed;
+    }
 
     private static void AttachAuthHeader(HttpRequestMessage request, string apiKey)
     {
