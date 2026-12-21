@@ -117,7 +117,7 @@
       "remove_floaters": true,
       "remove_degenerate_faces": true,
       "reduce_faces": true,
-      "max_facenum": 50000,
+      "max_facenum": 90000,
       "smooth_normals": false,
       "trimesh": [
         "140",
@@ -328,7 +328,7 @@
   "140": {
     "inputs": {
       "box_v": 1.01,
-      "octree_resolution": 384,
+      "octree_resolution": 448,
       "num_chunks": 32000,
       "mc_level": 0,
       "mc_algo": "mc",

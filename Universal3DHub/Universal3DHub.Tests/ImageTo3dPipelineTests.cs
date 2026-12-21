@@ -3,6 +3,7 @@ using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -1028,5 +1029,278 @@ public sealed class ImageTo3dPipelineTests : IDisposable
         Assert.Equal(1, runner.RunCalls); // только i23d_worker.py, без Blender/DAZ/Max
         Assert.Equal(dummyMesh, exec.SelectedMeshPath);
         Assert.Contains("Только файл", exec.Summary);
+    }
+
+    [Fact]
+    public void I23dWorker_AndWorkflowPresets_IncludeComfyFreeUnloadAndHighDetailSettings()
+    {
+        var root = ResolveRepoRoot();
+        var workerText = File.ReadAllText(Path.Combine(root, "Scripts", "i23d_worker.py"), Encoding.UTF8);
+        Assert.Contains("free_comfyui_vram", workerText, StringComparison.Ordinal);
+        Assert.Contains("/free", workerText, StringComparison.Ordinal);
+        Assert.Contains("unload_models", workerText, StringComparison.Ordinal);
+        Assert.Contains("free_memory", workerText, StringComparison.Ordinal);
+
+        foreach (var presetName in new[] { "comfyui_hy3d_quality.json", "comfyui_image_to_3d_workflow.json" })
+        {
+            var presetPath = Path.Combine(root, "Scripts", presetName);
+            using var doc = JsonDocument.Parse(File.ReadAllText(presetPath, Encoding.UTF8));
+            var vaeOctree = doc.RootElement.GetProperty("140").GetProperty("inputs").GetProperty("octree_resolution").GetInt32();
+            var maxFaces = doc.RootElement.GetProperty("59").GetProperty("inputs").GetProperty("max_facenum").GetInt32();
+            Assert.True(vaeOctree >= 448, $"{presetName}: expected octree_resolution >= 448, got {vaeOctree}");
+            Assert.True(maxFaces >= 120000, $"{presetName}: expected max_facenum >= 120000, got {maxFaces}");
+        }
+    }
+
+    [Fact]
+    public async Task GenerateObjectFromImageAsync_BlenderHeadless_SavesCleanBlendAndExportsFbx()
+    {
+        var dummyGlb = Path.Combine(_tempDir, "cat_raw.glb");
+        await File.WriteAllBytesAsync(dummyGlb, [1, 2, 3, 4]);
+
+        var fakeBlenderExe = Path.Combine(_tempDir, "blender.exe");
+        await File.WriteAllTextAsync(fakeBlenderExe, "stub", Encoding.UTF8);
+        var fakeScriptsDir = Path.Combine(_tempDir, "Scripts");
+        Directory.CreateDirectory(fakeScriptsDir);
+        await File.WriteAllTextAsync(Path.Combine(fakeScriptsDir, "blender_live_addon.py"), "# stub", Encoding.UTF8);
+
+        var recordedActions = new List<string>();
+        var recordedScenes = new List<string>();
+        var runner = new FakeProcessRunner((exe, args) =>
+        {
+            var fileName = Path.GetFileName(exe);
+            if (fileName.StartsWith("python", StringComparison.OrdinalIgnoreCase))
+            {
+                var reportPath = GetArgValue(args, "--report");
+                var specPath = GetArgValue(args, "--spec");
+                var spec = I23dSpec.LoadFromFile(specPath);
+                var report = new I23dReport
+                {
+                    SpecId = spec.SpecId,
+                    JobId = spec.JobId,
+                    Ok = true,
+                    BackendUsed = "comfyui",
+                    SelectedSeed = 101,
+                    SelectedMeshPath = dummyGlb,
+                    Candidates = [new I23dCandidateResult { Seed = 101, MeshPath = dummyGlb, QaScore = 1.0 }]
+                };
+                report.SaveToFile(reportPath);
+                return new ProcessExecutionResult(0, "{\"type\":\"progress\",\"phase\":\"done\",\"progress\":100,\"message\":\"OK\"}", string.Empty, "python i23d_worker.py", true);
+            }
+
+            // Headless Blender CLI (--hub-command / --hub-result / --hub-scene)
+            var cmdPath = GetArgValue(args, "--hub-command");
+            var resPath = GetArgValue(args, "--hub-result");
+            var scenePath = GetArgValue(args, "--hub-scene");
+            recordedScenes.Add(scenePath);
+
+            using var cmdDoc = JsonDocument.Parse(File.ReadAllText(cmdPath, Encoding.UTF8));
+            var action = cmdDoc.RootElement.GetProperty("action").GetString() ?? string.Empty;
+            recordedActions.Add(action);
+
+            if (string.Equals(action, "reconstruct_and_clean_mesh", StringComparison.Ordinal))
+            {
+                if (!string.IsNullOrWhiteSpace(scenePath))
+                {
+                    File.WriteAllText(scenePath, "BLEND_STUB", Encoding.UTF8);
+                }
+                File.WriteAllText(resPath, JsonSerializer.Serialize(new
+                {
+                    ok = true,
+                    output = "Cleaned OK",
+                    error = "",
+                    data = new
+                    {
+                        selectedObject = "CatMesh_seed_101",
+                        selectedMeshPath = dummyGlb
+                    }
+                }), Encoding.UTF8);
+            }
+            else if (string.Equals(action, "export_fbx", StringComparison.Ordinal))
+            {
+                var exportPath = cmdDoc.RootElement.GetProperty("path").GetString() ?? string.Empty;
+                File.WriteAllText(exportPath, "FBX_STUB", Encoding.UTF8);
+                File.WriteAllText(resPath, JsonSerializer.Serialize(new
+                {
+                    ok = true,
+                    output = $"Exported {exportPath}",
+                    error = "",
+                    data = new { path = exportPath }
+                }), Encoding.UTF8);
+            }
+
+            return new ProcessExecutionResult(0, string.Empty, string.Empty, "blender --background", true);
+        });
+
+        var bridge = new LiveBridgeService(runner);
+        var settings = new AppSettings
+        {
+            WorkspaceRoot = _tempDir,
+            ScriptsDirectory = fakeScriptsDir,
+            I23dWorkerScriptPath = CreateDummyWorkerScript(),
+            UnloadAiBeforeI23dGeneration = false,
+            PreferBlenderHeadless = true,
+            BlenderExePath = fakeBlenderExe,
+            BlenderLivePort = 59989
+        };
+
+        var request = new ImageTo3dRequest
+        {
+            AssetName = "CatClean",
+            ReferenceImagePath = CreateDummyReferenceImage(),
+            ExportTarget = NodeType.Blender,
+            SkipStationImport = false,
+            Seeds = [101]
+        };
+
+        var plan = await bridge.GenerateObjectFromImageAsync(request, settings, jobDir: _tempDir);
+        Assert.True(plan.Ok, plan.Error);
+
+        var exec = await bridge.GenerateObjectFromImageAsync(
+            request,
+            settings,
+            specPathToExecute: plan.SpecPath,
+            confirmApproved: true,
+            postImportStation: NodeType.Blender,
+            jobDir: _tempDir);
+
+        Assert.True(exec.Ok, exec.Error);
+        Assert.Equal(["reconstruct_and_clean_mesh", "export_fbx"], recordedActions);
+        var outDir = Path.GetDirectoryName(plan.SpecPath)!;
+        var expectedBlend = Path.Combine(outDir, "CatClean_clean.blend");
+        var expectedFbx = Path.Combine(outDir, "CatClean_clean.fbx");
+        Assert.All(recordedScenes, s => Assert.Equal(expectedBlend, s));
+        Assert.True(File.Exists(expectedBlend));
+        Assert.True(File.Exists(expectedFbx));
+        Assert.Equal(expectedFbx, exec.SelectedMeshPath);
+        Assert.Contains(expectedBlend, exec.OutputFiles);
+        Assert.Contains(expectedFbx, exec.OutputFiles);
+    }
+
+    [Fact]
+    public async Task GenerateObjectFromImageAsync_ActiveBlenderLiveBridge_DispatchesDirectlyWithoutHeadless()
+    {
+        var dummyGlb = Path.Combine(_tempDir, "cat_live.glb");
+        await File.WriteAllBytesAsync(dummyGlb, [1, 2, 3, 4]);
+
+        var fakeBlenderExe = Path.Combine(_tempDir, "blender.exe");
+        await File.WriteAllTextAsync(fakeBlenderExe, "stub", Encoding.UTF8);
+        var fakeScriptsDir = Path.Combine(_tempDir, "Scripts");
+        Directory.CreateDirectory(fakeScriptsDir);
+        await File.WriteAllTextAsync(Path.Combine(fakeScriptsDir, "blender_live_addon.py"), "# stub", Encoding.UTF8);
+
+        var receivedTcpCmds = new List<string>();
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var livePort = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+        using var serverCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var serverTask = Task.Run(async () =>
+        {
+            try
+            {
+                while (!serverCts.IsCancellationRequested)
+                {
+                    using var client = await listener.AcceptTcpClientAsync(serverCts.Token);
+                    await using var stream = client.GetStream();
+                    using var reader = new StreamReader(stream, Encoding.UTF8);
+                    var line = await reader.ReadLineAsync(serverCts.Token);
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+
+                    using var doc = JsonDocument.Parse(line);
+                    var cmd = doc.RootElement.TryGetProperty("cmd", out var cmdEl) ? cmdEl.GetString() : string.Empty;
+                    var action = doc.RootElement.TryGetProperty("action", out var actEl) ? actEl.GetString() : string.Empty;
+                    receivedTcpCmds.Add(string.IsNullOrEmpty(action) ? (cmd ?? string.Empty) : action);
+
+                    var respJson = string.Equals(cmd, "ping", StringComparison.OrdinalIgnoreCase)
+                        ? JsonSerializer.Serialize(new { ok = true, output = "Blender Live Online", error = "" })
+                        : JsonSerializer.Serialize(new
+                        {
+                            ok = true,
+                            output = "Live reconstruct_and_clean_mesh OK",
+                            error = "",
+                            data = new { selectedObject = "CatLive_seed_101", selectedMeshPath = dummyGlb }
+                        });
+                    var bytes = Encoding.UTF8.GetBytes(respJson + "\n");
+                    await stream.WriteAsync(bytes, serverCts.Token);
+                    await stream.FlushAsync(serverCts.Token);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (SocketException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        });
+
+        try
+        {
+            var runner = new FakeProcessRunner((exe, args) =>
+            {
+                var reportPath = GetArgValue(args, "--report");
+                var specPath = GetArgValue(args, "--spec");
+                var spec = I23dSpec.LoadFromFile(specPath);
+                var report = new I23dReport
+                {
+                    SpecId = spec.SpecId,
+                    JobId = spec.JobId,
+                    Ok = true,
+                    BackendUsed = "comfyui",
+                    SelectedSeed = 101,
+                    SelectedMeshPath = dummyGlb,
+                    Candidates = [new I23dCandidateResult { Seed = 101, MeshPath = dummyGlb, QaScore = 1.0 }]
+                };
+                report.SaveToFile(reportPath);
+                return new ProcessExecutionResult(0, "{\"type\":\"progress\",\"phase\":\"done\",\"progress\":100,\"message\":\"OK\"}", string.Empty, "python i23d_worker.py", true);
+            });
+
+            var bridge = new LiveBridgeService(runner);
+            var settings = new AppSettings
+            {
+                WorkspaceRoot = _tempDir,
+                ScriptsDirectory = fakeScriptsDir,
+                I23dWorkerScriptPath = CreateDummyWorkerScript(),
+                UnloadAiBeforeI23dGeneration = false,
+                PreferBlenderHeadless = true, // даже при true активный Live Bridge должен быть в приоритете
+                BlenderExePath = fakeBlenderExe,
+                BlenderLivePort = livePort
+            };
+
+            var request = new ImageTo3dRequest
+            {
+                AssetName = "CatLive",
+                ReferenceImagePath = CreateDummyReferenceImage(),
+                ExportTarget = NodeType.Blender,
+                SkipStationImport = false,
+                Seeds = [101]
+            };
+
+            var plan = await bridge.GenerateObjectFromImageAsync(request, settings, jobDir: _tempDir);
+            Assert.True(plan.Ok, plan.Error);
+
+            var exec = await bridge.GenerateObjectFromImageAsync(
+                request,
+                settings,
+                specPathToExecute: plan.SpecPath,
+                confirmApproved: true,
+                postImportStation: NodeType.Blender,
+                jobDir: _tempDir);
+
+            Assert.True(exec.Ok, exec.Error);
+            Assert.Equal(1, runner.RunCalls); // только i23d_worker.py; Blender headless не запускался
+            Assert.Contains("ping", receivedTcpCmds);
+            Assert.Contains("reconstruct_and_clean_mesh", receivedTcpCmds);
+            Assert.Contains("Blender Live", exec.Summary);
+        }
+        finally
+        {
+            serverCts.Cancel();
+            listener.Stop();
+            await serverTask;
+        }
     }
 }

@@ -1,11 +1,16 @@
 import JSZip from 'jszip';
 
+const stateJsonModules = import.meta.glob<{ task?: unknown }>('/handoff/STATE.json', {
+  eager: true,
+  import: 'default',
+});
+
 export type ProjectFileGroup =
   | 'stage1'
   | 'wpf'
   | 'scripts'
   | 'docs'
-  | 'tools'
+  | 'handoff'
   | 'config'
   | 'src'
   | 'assets';
@@ -22,7 +27,10 @@ export interface ProjectFileEntry {
 
 const rawTextGlobs = import.meta.glob<string>(
   [
+    '/AGENTS.md',
+    '/CHANGELOG.md',
     '/LICENSE',
+    '/PROMT.md',
     '/README.md',
     '/USER_GUIDE.md',
     '/bone_mapping.json',
@@ -34,8 +42,12 @@ const rawTextGlobs = import.meta.glob<string>(
     '/Docs/**/*.{md,txt,json}',
     '/Scripts/**/*.{py,dsa,cs,json,ptex}',
     '/Universal3DHub/**/*.{cs,xaml,csproj,sln,md}',
+    '/handoff/**/*.{md,json,txt,patch}',
     '/tools/**/*.{py,ps1,cmd}',
+    '/logs/**/*.txt',
     '/src/**/*.{ts,tsx,css,d.ts}',
+    '/.gitattributes',
+    '/.github/workflows/*.yml',
   ],
   {
     query: '?raw',
@@ -44,11 +56,8 @@ const rawTextGlobs = import.meta.glob<string>(
 );
 
 const manualTextLoaders: Record<string, () => Promise<string>> = {
-  '/.gitattributes': () => import('/.gitattributes?raw').then((m) => m.default),
   '/.gitignore': () => import('/.gitignore?raw').then((m) => m.default),
   '/.env.example': () => import('virtual:env-example').then((m) => m.default),
-  '/.github/workflows/ci.yml': () => import('/.github/workflows/ci.yml?raw').then((m) => m.default),
-  '/.github/workflows/verify.yml': () => import('/.github/workflows/verify.yml?raw').then((m) => m.default),
   '/src/utils/projectFiles.ts': () => import('/src/utils/projectFiles.ts?raw').then((m) => m.default),
 };
 
@@ -62,6 +71,7 @@ const binaryAssetUrls = import.meta.glob<string>(
 );
 
 const PUBLIC_AISTUDIO_ASSETS: string[] = [
+  'api_examples_ref_f455f258.txt',
   'daz_Female_spec_f37ec455.json',
   'daz_Male_spec_c63005de.json',
   'daz_g2_Female_spec_1d232222.json',
@@ -72,13 +82,26 @@ const PUBLIC_AISTUDIO_ASSETS: string[] = [
   'daz_g8_Male_spec_54330296.json',
   'daz_g8_spec_45a899cf.json',
   'daz_g9_spec_7a56a778.json',
+  'env_and_contract_989df239.md',
   'inzoi_Female_spec_c0db6248.json',
   'inzoi_Male_spec_42897496.json',
   'inzoi_skeleton_spec_b9439821.json',
+  'modkit_rules_21d5cccd.md',
 ];
 
+const WEB_ROOT_FILES = new Set([
+  'index.html',
+  'package.json',
+  'tsconfig.json',
+  'vite.config.ts',
+]);
+
 function normalizeRepoPath(rawKey: string): string {
-  return rawKey.replace(/^\/+/, '');
+  const clean = rawKey.replace(/^\/+/, '');
+  if (clean.startsWith('src/') || WEB_ROOT_FILES.has(clean)) {
+    return `WebVisualizer/${clean}`;
+  }
+  return clean;
 }
 
 function classifyGroup(repoPath: string): ProjectFileGroup {
@@ -94,13 +117,20 @@ function classifyGroup(repoPath: string): ProjectFileGroup {
   if (repoPath.startsWith('Docs/')) {
     return 'docs';
   }
-  if (repoPath.startsWith('tools/') || repoPath.startsWith('.github/')) {
-    return 'tools';
+  if (
+    repoPath.startsWith('handoff/') ||
+    repoPath.startsWith('tools/') ||
+    repoPath.startsWith('.github/') ||
+    repoPath.startsWith('logs/') ||
+    repoPath === 'AGENTS.md' ||
+    repoPath === 'PROMT.md'
+  ) {
+    return 'handoff';
   }
-  if (repoPath.startsWith('src/')) {
+  if (repoPath.startsWith('WebVisualizer/src/')) {
     return 'src';
   }
-  if (repoPath.startsWith('public/')) {
+  if (repoPath.startsWith('WebVisualizer/public/')) {
     return 'assets';
   }
   return 'config';
@@ -111,7 +141,14 @@ function fileNameFromPath(path: string): string {
   return idx >= 0 ? path.slice(idx + 1) : path;
 }
 
-export const DEFAULT_GITHUB_ARCHIVE_NAME = 'Universal3DHub-GitHub.zip';
+const stateJson = stateJsonModules['/handoff/STATE.json'];
+
+export const CURRENT_PROJECT_TASK: string =
+  typeof stateJson?.task === 'string'
+    ? stateJson.task
+    : 'empty';
+
+export const DEFAULT_GITHUB_ARCHIVE_NAME = `Universal3DHub-GitHub-${CURRENT_PROJECT_TASK}.zip`;
 
 export function getProjectFiles(): ProjectFileEntry[] {
   const entries: ProjectFileEntry[] = [];
@@ -138,7 +175,7 @@ export function getProjectFiles(): ProjectFileEntry[] {
   }
 
   for (const filename of PUBLIC_AISTUDIO_ASSETS) {
-    const repoPath = `public/assets/aistudio/${filename}`;
+    const repoPath = `WebVisualizer/public/assets/aistudio/${filename}`;
     entries.push({
       path: repoPath,
       name: filename,

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Check, Copy, Download, FileArchive, FileCode2, Search } from 'lucide-react';
 import {
+  CURRENT_PROJECT_TASK,
   DEFAULT_GITHUB_ARCHIVE_NAME,
   downloadGitHubRepoZip,
   downloadProjectZip,
@@ -19,7 +20,7 @@ const GROUP_LABELS: Record<ProjectFileEntry['group'] | 'all', string> = {
   wpf: 'C# WPF (.NET 9)',
   scripts: 'Скрипты и Live-мосты',
   docs: 'База знаний (Docs)',
-  tools: 'Проверки и CI (tools/.github)',
+  handoff: 'Передача и тесты (handoff/tools)',
   config: 'Конфигурация',
   src: 'Код веб-приложения',
   assets: 'Исходные спеки (assets)',
@@ -180,7 +181,7 @@ export function ProjectFilesPanel({ files }: ProjectFilesPanelProps) {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
           >
             <Download className="w-3.5 h-3.5" />
-            {zipLoading ? 'Сборка архива…' : 'Весь репозиторий (.zip)'}
+            {zipLoading ? 'Сборка архива…' : `Репозиторий ${CURRENT_PROJECT_TASK} (.zip)`}
           </button>
         </div>
       </div>
@@ -207,7 +208,7 @@ export function ProjectFilesPanel({ files }: ProjectFilesPanelProps) {
             </div>
 
             <div className="flex flex-wrap gap-1">
-              {(['all', 'wpf', 'scripts', 'docs', 'tools', 'stage1', 'src', 'config', 'assets'] as const).map(
+              {(['all', 'wpf', 'scripts', 'docs', 'handoff', 'stage1', 'src', 'config', 'assets'] as const).map(
                 (g) => (
                   <button
                     key={g}
@@ -264,11 +265,7 @@ export function ProjectFilesPanel({ files }: ProjectFilesPanelProps) {
 
                     <button
                       type="button"
-                      onClick={() => {
-                        void downloadSingleProjectFile(file).catch((err) => {
-                          window.alert(`Не удалось скачать файл ${file.name}: ${err instanceof Error ? err.message : String(err)}`);
-                        });
-                      }}
+                      onClick={() => downloadSingleProjectFile(file)}
                       title={`Скачать ${file.name}`}
                       className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0"
                     >
@@ -306,11 +303,7 @@ export function ProjectFilesPanel({ files }: ProjectFilesPanelProps) {
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      void downloadSingleProjectFile(selectedFile).catch((err) => {
-                        window.alert(`Не удалось скачать файл ${selectedFile.name}: ${err instanceof Error ? err.message : String(err)}`);
-                      });
-                    }}
+                    onClick={() => downloadSingleProjectFile(selectedFile)}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-white bg-slate-900 rounded hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
                   >
                     <Download className="w-3.5 h-3.5" />

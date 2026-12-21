@@ -9,14 +9,13 @@ import {
   GitMerge,
   Layers,
 } from 'lucide-react';
-import mappingDataRaw from '../bone_mapping.json';
-import specMarkdownRaw from '../bone_mapping_spec.md?raw';
 import { MergeRulesTable, PrimaryMappingTable } from './components/MappingTables';
 import { ProjectFilesPanel } from './components/ProjectFilesPanel';
 import { SkeletonVisualizer } from './components/SkeletonVisualizer';
 import { SpecViewer } from './components/SpecViewer';
 import type { BoneMappingData, PrimaryPair, RawSkeletonSpec, TargetSkeletonProfile } from './types/mapping';
 import {
+  CURRENT_PROJECT_TASK,
   DEFAULT_GITHUB_ARCHIVE_NAME,
   downloadGitHubRepoZip,
   getProjectFiles,
@@ -31,7 +30,18 @@ type ActiveTab =
   | 'json'
   | 'files';
 
-const mappingData = mappingDataRaw as unknown as BoneMappingData;
+const boneMappingModules = import.meta.glob<BoneMappingData>('/bone_mapping.json', {
+  eager: true,
+  import: 'default',
+});
+const specMarkdownModules = import.meta.glob<string>('/bone_mapping_spec.md', {
+  eager: true,
+  query: '?raw',
+  import: 'default',
+});
+
+const mappingData: BoneMappingData | null = boneMappingModules['/bone_mapping.json'] ?? null;
+const specMarkdownRaw: string = specMarkdownModules['/bone_mapping_spec.md'] ?? '';
 
 const PROFILE_SPEC_URLS: Record<string, string> = {
   Genesis1Female: '/assets/aistudio/daz_Female_spec_f37ec455.json',
@@ -47,23 +57,24 @@ const PROFILE_SPEC_URLS: Record<string, string> = {
 
 export default function App() {
   const profileKeys = useMemo(
-    () => Object.keys(mappingData.profiles ?? { Genesis8Female: mappingData }),
+    () => (mappingData ? Object.keys(mappingData.profiles ?? { Genesis8Female: mappingData }) : []),
     []
   );
   const targetKeys = useMemo(
-    () => Object.keys(mappingData.targetProfiles ?? {}),
+    () => (mappingData ? Object.keys(mappingData.targetProfiles ?? {}) : []),
     []
   );
   const [selectedProfileKey, setSelectedProfileKey] = useState<string>('Genesis8Female');
   const [selectedTargetKey, setSelectedTargetKey] = useState<string>('InzoiBase');
 
-  const activeProfile: BoneMappingData = useMemo(() => {
+  const activeProfile: BoneMappingData | null = useMemo(() => {
+    if (!mappingData) return null;
     const prof = mappingData.profiles?.[selectedProfileKey];
     return prof ? { ...mappingData, ...prof } : mappingData;
   }, [selectedProfileKey]);
 
   const activeTargetProfile: TargetSkeletonProfile | null = useMemo(() => {
-    return mappingData.targetProfiles?.[selectedTargetKey] ?? null;
+    return mappingData?.targetProfiles?.[selectedTargetKey] ?? null;
   }, [selectedTargetKey]);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
@@ -71,7 +82,7 @@ export default function App() {
   const [inzoiSpec, setInzoiSpec] = useState<RawSkeletonSpec | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedPair, setSelectedPair] = useState<PrimaryPair | null>(
-    activeProfile.primaryPairs[11] ?? activeProfile.primaryPairs[0] ?? null
+    activeProfile?.primaryPairs[11] ?? activeProfile?.primaryPairs[0] ?? null
   );
   const [zipLoading, setZipLoading] = useState(false);
   const [zipError, setZipError] = useState<string | null>(null);
@@ -79,10 +90,11 @@ export default function App() {
   const projectFiles = useMemo(() => getProjectFiles(), []);
 
   useEffect(() => {
-    setSelectedPair(activeProfile.primaryPairs[0] ?? null);
+    setSelectedPair(activeProfile?.primaryPairs[0] ?? null);
   }, [activeProfile]);
 
   useEffect(() => {
+    if (!mappingData) return;
     let cancelled = false;
     async function loadSpecs() {
       try {
@@ -132,38 +144,47 @@ export default function App() {
     label: string;
     count?: string;
     icon: typeof Compass;
-  }[] = [
-    { id: 'overview', label: 'Обзор и оси', icon: Compass },
-    {
-      id: 'primary',
-      label: 'Прямые пары 1:1',
-      count: String(activeProfile.primaryPairs.length),
-      icon: ArrowLeftRight,
-    },
-    {
-      id: 'toModKit',
-      label: 'Слияние ToModKit',
-      count: String(Object.keys(activeProfile.toModKit.weightMergeRules).length),
-      icon: GitMerge,
-    },
-    {
-      id: 'toDaz',
-      label: 'Слияние ToDaz',
-      count: String(
-        Object.keys(activeProfile.toDaz.weightMergeRules).length +
-          activeProfile.toDaz.nonDeformingUtilityBones.length
-      ),
-      icon: Layers,
-    },
-    { id: 'spec', label: 'Спецификация (MD)', icon: FileText },
-    { id: 'json', label: 'Файл bone_mapping.json', icon: FileCode2 },
-    {
-      id: 'files',
-      label: 'Файлы проекта',
-      count: String(projectFiles.length),
-      icon: FolderArchive,
-    },
-  ];
+  }[] = activeProfile
+    ? [
+        { id: 'overview', label: 'Обзор и оси', icon: Compass },
+        {
+          id: 'primary',
+          label: 'Прямые пары 1:1',
+          count: String(activeProfile.primaryPairs.length),
+          icon: ArrowLeftRight,
+        },
+        {
+          id: 'toModKit',
+          label: 'Слияние ToModKit',
+          count: String(Object.keys(activeProfile.toModKit.weightMergeRules).length),
+          icon: GitMerge,
+        },
+        {
+          id: 'toDaz',
+          label: 'Слияние ToDaz',
+          count: String(
+            Object.keys(activeProfile.toDaz.weightMergeRules).length +
+              activeProfile.toDaz.nonDeformingUtilityBones.length
+          ),
+          icon: Layers,
+        },
+        { id: 'spec', label: 'Спецификация (MD)', icon: FileText },
+        { id: 'json', label: 'Файл bone_mapping.json', icon: FileCode2 },
+        {
+          id: 'files',
+          label: 'Файлы проекта',
+          count: String(projectFiles.length),
+          icon: FolderArchive,
+        },
+      ]
+    : [
+        {
+          id: 'files',
+          label: 'Файлы проекта',
+          count: String(projectFiles.length),
+          icon: FolderArchive,
+        },
+      ];
 
   const handleDownloadFullZip = async () => {
     setZipLoading(true);
@@ -178,6 +199,19 @@ export default function App() {
       setZipLoading(false);
     }
   };
+
+  if (!mappingData || !activeProfile) {
+    return (
+      <div className="min-h-screen bg-slate-50 text-slate-900 flex items-center justify-center p-6">
+        <div className="max-w-lg w-full bg-white border border-slate-200 rounded-xl p-6 space-y-3">
+          <div className="text-base font-bold text-slate-900">Universal 3D Hub</div>
+          <p className="text-sm text-slate-600">
+            Файлы проекта удалены из рабочей директории <code className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">/app/applet</code>. Рабочая среда очищена и готова к повторной загрузке проекта.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col lg:flex-row">
@@ -299,7 +333,7 @@ export default function App() {
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
-              {zipLoading ? 'Сборка .zip…' : 'Скачать проект (.zip)'}
+              {zipLoading ? 'Сборка .zip…' : `Скачать ${CURRENT_PROJECT_TASK} (.zip)`}
             </button>
           </div>
         </header>

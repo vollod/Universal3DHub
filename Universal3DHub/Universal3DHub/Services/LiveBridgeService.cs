@@ -4370,6 +4370,14 @@ print('RESTORED_UE5:' + pkg)
         var needsBlenderPrep = targetStation is NodeType.Blender or NodeType.Unreal or NodeType.Unity or NodeType.ModKit
             || (targetStation is NodeType.Max3ds or NodeType.DAZ && meshExt is ".glb" or ".gltf");
 
+        var outDir = Path.GetDirectoryName(execResult.SpecPath) ?? settings.StagingDir;
+        var safeAssetName = SanitizeToken(spec.AssetName);
+        var headlessScenePath = Path.Combine(outDir, $"{safeAssetName}_clean.blend");
+        var blenderHeadlessCtx = new BlenderHeadlessContext(SceneBlendPath: headlessScenePath);
+        var usedLiveBlenderBridge = false;
+        var blenderPrepSucceeded = false;
+        var cleanedObjectName = string.Empty;
+
         var bakedDiffusePath = string.Empty;
         if (needsBlenderPrep && !string.IsNullOrWhiteSpace(meshForStation) && File.Exists(meshForStation))
         {
@@ -4382,7 +4390,7 @@ print('RESTORED_UE5:' + pkg)
                 ["assetName"] = spec.AssetName,
                 ["mode"] = spec.Mode.ToString(),
                 ["assetKind"] = spec.AssetKind.ToString(),
-                ["outputDir"] = Path.GetDirectoryName(execResult.SpecPath) ?? string.Empty
+                ["outputDir"] = outDir
             };
 
             onProgress?.Invoke(new I23dProgressUpdate
@@ -4392,12 +4400,57 @@ print('RESTORED_UE5:' + pkg)
                 NodeName = "Blender",
                 Message = "Постобработка и очистка меша в Blender..."
             });
-            sink("Постобработка в Blender: reconstruct_and_clean_mesh...");
-            var blenderRes = await ExecuteBlenderStructuredActionAsync(
-                blenderPayload,
-                settings,
-                ct,
-                timeoutMs: Math.Clamp(spec.TimeoutSeconds, 60, 1800) * 1000).ConfigureAwait(false);
+
+            var blenderTimeoutMs = Math.Clamp(spec.TimeoutSeconds, 60, 1800) * 1000;
+            LiveExecutionResult blenderRes;
+
+            // Если целевая станция Blender и Live Bridge (:17346) уже запущен —
+            // отправляем reconstruct_and_clean_mesh напрямую в открытое окно Blender, даже при PreferBlenderHeadless = true.
+            var liveBlenderDispatched = false;
+            LiveExecutionResult? liveBlenderRes = null;
+            if (targetStation == NodeType.Blender)
+            {
+                var (liveOnline, _) = await PingTcpBridgeAsync(settings.BlenderLivePort, ct).ConfigureAwait(false);
+                if (liveOnline)
+                {
+                    sink($"Активен Blender Live Bridge (:{settings.BlenderLivePort}) — отправка reconstruct_and_clean_mesh в открытую сцену...");
+                    var livePayload = new Dictionary<string, object?>(blenderPayload, StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["cmd"] = "action"
+                    };
+                    liveBlenderRes = await SendTcpCommandAsync(
+                        NodeType.Blender,
+                        settings.BlenderLivePort,
+                        livePayload,
+                        ct,
+                        blenderTimeoutMs,
+                        "reconstruct_and_clean_mesh").ConfigureAwait(false);
+                    if (liveBlenderRes.Ok)
+                    {
+                        liveBlenderDispatched = true;
+                        usedLiveBlenderBridge = true;
+                    }
+                    else
+                    {
+                        sink($"Blender Live Bridge (:{settings.BlenderLivePort}) не смог выполнить очистку ({liveBlenderRes.Error}); переключаюсь на headless...");
+                    }
+                }
+            }
+
+            if (liveBlenderDispatched && liveBlenderRes is not null)
+            {
+                blenderRes = liveBlenderRes;
+            }
+            else
+            {
+                sink($"Постобработка в Blender (headless, сцена: {Path.GetFileName(headlessScenePath)}): reconstruct_and_clean_mesh...");
+                blenderRes = await ExecuteBlenderStructuredActionAsync(
+                    blenderPayload,
+                    settings,
+                    ct,
+                    timeoutMs: blenderTimeoutMs,
+                    headlessContext: blenderHeadlessCtx).ConfigureAwait(false);
+            }
 
             if (!blenderRes.Ok)
             {
@@ -4405,7 +4458,12 @@ print('RESTORED_UE5:' + pkg)
             }
             else
             {
-                summaryNotes.Add($"Blender: {blenderRes.Output}");
+                blenderPrepSucceeded = true;
+                summaryNotes.Add(usedLiveBlenderBridge
+                    ? $"Blender Live (:{settings.BlenderLivePort}): {blenderRes.Output}"
+                    : $"Blender Headless: {blenderRes.Output}");
+                cleanedObjectName = TryReadJsonStringField(blenderRes.DataJson, "selectedObject") ?? string.Empty;
+
                 var extractedMesh = TryReadJsonStringField(blenderRes.DataJson, "selectedMeshPath");
                 if (!string.IsNullOrWhiteSpace(extractedMesh) && File.Exists(extractedMesh))
                 {
@@ -4421,6 +4479,82 @@ print('RESTORED_UE5:' + pkg)
                 {
                     outputFiles.Add(bakedDiffusePath);
                 }
+
+                if (!usedLiveBlenderBridge && File.Exists(headlessScenePath))
+                {
+                    if (!outputFiles.Contains(headlessScenePath, StringComparer.OrdinalIgnoreCase))
+                    {
+                        outputFiles.Add(headlessScenePath);
+                    }
+                    summaryNotes.Add($"Сцена Blender сохранена: {headlessScenePath}");
+                }
+            }
+        }
+
+        // Сохраняем очищенный FBX из Blender:
+        // - для Unreal / Unity / ModKit под целевой пресет;
+        // - для Blender в headless-режиме (чтобы очищенный меш гарантированно сохранялся на диск рядом с .blend);
+        // - для DAZ / 3ds Max, если исходник был .glb/.gltf (им нужен .fbx/.obj).
+        var shouldExportCleanedFbx = blenderPrepSucceeded
+            && (targetStation is NodeType.Unreal or NodeType.Unity or NodeType.ModKit
+                || (targetStation == NodeType.Blender && !usedLiveBlenderBridge)
+                || (targetStation is NodeType.Max3ds or NodeType.DAZ && meshExt is ".glb" or ".gltf"));
+
+        if (shouldExportCleanedFbx)
+        {
+            var exportFbxPath = targetStation == NodeType.Blender
+                ? Path.Combine(outDir, $"{safeAssetName}_clean.fbx")
+                : Path.Combine(outDir, $"{safeAssetName}_{targetStation}.fbx");
+            onProgress?.Invoke(new I23dProgressUpdate
+            {
+                Phase = "station_export",
+                Percent = 95.0,
+                NodeName = targetStation.ToString(),
+                Message = $"Экспорт очищенного FBX ({targetStation})..."
+            });
+            sink($"Экспорт очищенного FBX из Blender ({targetStation}) -> {exportFbxPath}...");
+
+            var fbxPreset = targetStation switch
+            {
+                NodeType.DAZ => "daz",
+                NodeType.Max3ds => "max",
+                NodeType.Unreal => "ue5",
+                NodeType.Unity => "unity",
+                NodeType.ModKit => "modkit",
+                _ => "blender"
+            };
+            var exportPayload = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["action"] = "export_fbx",
+                ["path"] = exportFbxPath,
+                ["preset"] = fbxPreset,
+                ["selectedOnly"] = !string.IsNullOrWhiteSpace(cleanedObjectName),
+                ["bakeAnim"] = false
+            };
+            if (!string.IsNullOrWhiteSpace(cleanedObjectName))
+            {
+                exportPayload["target"] = cleanedObjectName;
+            }
+
+            var exportRes = await ExecuteBlenderStructuredActionAsync(
+                exportPayload,
+                settings,
+                ct,
+                timeoutMs: 120000,
+                headlessContext: usedLiveBlenderBridge ? null : blenderHeadlessCtx).ConfigureAwait(false);
+
+            if (exportRes.Ok)
+            {
+                summaryNotes.Add($"Экспорт FBX ({targetStation}): {exportFbxPath}");
+                if (!outputFiles.Contains(exportFbxPath, StringComparer.OrdinalIgnoreCase))
+                {
+                    outputFiles.Add(exportFbxPath);
+                }
+                meshForStation = exportFbxPath;
+            }
+            else
+            {
+                warnings.Add($"Экспорт FBX под {targetStation} не выполнен: {exportRes.Error}");
             }
         }
 
@@ -4445,7 +4579,7 @@ print('RESTORED_UE5:' + pkg)
             onProgress?.Invoke(new I23dProgressUpdate
             {
                 Phase = "station_import",
-                Percent = 96.0,
+                Percent = 97.0,
                 NodeName = "3ds Max",
                 Message = "Импорт готового ассета в 3ds Max..."
             });
@@ -4497,7 +4631,7 @@ print('RESTORED_UE5:' + pkg)
             onProgress?.Invoke(new I23dProgressUpdate
             {
                 Phase = "station_import",
-                Percent = 96.0,
+                Percent = 97.0,
                 NodeName = "DAZ Studio",
                 Message = "Импорт статического пропса в DAZ Studio..."
             });
@@ -4514,39 +4648,6 @@ print('RESTORED_UE5:' + pkg)
         }
         else if (targetStation is NodeType.Unreal or NodeType.Unity or NodeType.ModKit)
         {
-            var outDir = Path.GetDirectoryName(execResult.SpecPath) ?? settings.StagingDir;
-            var exportFbxPath = Path.Combine(outDir, $"{SanitizeToken(spec.AssetName)}_{targetStation}.fbx");
-            onProgress?.Invoke(new I23dProgressUpdate
-            {
-                Phase = "station_export",
-                Percent = 96.0,
-                NodeName = targetStation.ToString(),
-                Message = $"Экспорт очищенного FBX для {targetStation}..."
-            });
-            sink($"Экспорт очищенного FBX из Blender под {targetStation}...");
-            var exportRes = await ExportStationFbxAsync(
-                NodeType.Blender,
-                settings,
-                exportFbxPath,
-                target: null,
-                selectedOnly: false,
-                bakeAnim: false,
-                ct: ct).ConfigureAwait(false);
-
-            if (exportRes.Ok)
-            {
-                summaryNotes.Add($"Экспорт FBX для {targetStation}: {exportFbxPath}");
-                if (!outputFiles.Contains(exportFbxPath, StringComparer.OrdinalIgnoreCase))
-                {
-                    outputFiles.Add(exportFbxPath);
-                }
-                meshForStation = exportFbxPath;
-            }
-            else
-            {
-                warnings.Add($"Экспорт FBX под {targetStation} не выполнен: {exportRes.Error}");
-            }
-
             warnings.Add($"Движок {targetStation} является конечной точкой: правки геометрии выполняйте в Blender/3ds Max с повторным экспортом.");
         }
 

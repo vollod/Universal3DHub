@@ -171,6 +171,16 @@ def http_post_json(url: str, body: dict[str, Any], timeout: float = 30.0) -> tup
         return False, None, str(exc)
 
 
+def free_comfyui_vram(base_url: str, timeout: float = 10.0) -> tuple[bool, str]:
+    url = f"{base_url.rstrip('/')}/free"
+    ok, _resp, err = http_post_json(
+        url,
+        {"unload_models": True, "free_memory": True},
+        timeout=timeout,
+    )
+    return ok, err
+
+
 def upload_image_comfyui(base_url: str, image_path: Path, timeout: float = 30.0) -> tuple[bool, str, str]:
     boundary = f"----U3DHBoundary{int(time.time() * 1000)}"
     mime_type = mimetypes.guess_type(str(image_path))[0] or "image/png"
@@ -1060,6 +1070,11 @@ def run_comfyui_batch(
     finally:
         if ws_client is not None:
             ws_client.close()
+        ok_free, err_free = free_comfyui_vram(base_url)
+        if ok_free:
+            emit_progress("comfyui_free", 90.0, "ComfyUI: модели выгружены из VRAM (POST /free).")
+        else:
+            warnings.append(f"ComfyUI POST /free не подтвердил выгрузку VRAM: {err_free}")
 
     ok_any = any(c.get("meshPath") for c in candidates)
     err_msg = "" if ok_any else "ComfyUI не вернул ни одного готового 3D-файла (.glb/.obj/.fbx)."
