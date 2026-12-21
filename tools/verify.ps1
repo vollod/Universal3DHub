@@ -106,21 +106,34 @@ try {
     }
 
     if (-not $SkipWeb) {
-        $npm = Get-Command npm -ErrorAction SilentlyContinue
-        $pkgJson = Join-Path $root "package.json"
-        $nodeModules = Join-Path $root "node_modules"
+        # Вторая программа — веб-инспектор WebVisualizer (React + TypeScript + Vite).
+        # На Windows в System32 может лежать пустой файл-заглушка `npm`, поэтому сначала ищем npm.cmd.
+        $npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
+        if ($null -eq $npm) {
+            $npm = Get-Command npm -ErrorAction SilentlyContinue
+        }
+        $webDir = Join-Path $root "WebVisualizer"
+        $pkgJson = Join-Path $webDir "package.json"
+        $nodeModules = Join-Path $webDir "node_modules"
         if ($null -eq $npm) {
             Write-LogLine "[INFO] npm не найден — проверка веб-инспектора пропущена"
         }
         elseif (-not (Test-Path $pkgJson)) {
-            Write-LogLine "[INFO] package.json не найден — проверка веб-инспектора пропущена"
+            Write-LogLine "[INFO] WebVisualizer/package.json не найден — проверка веб-инспектора пропущена"
         }
         elseif (-not (Test-Path $nodeModules)) {
-            Write-LogLine "[INFO] node_modules отсутствует — выполните npm install для проверки веб-инспектора"
+            Write-LogLine "[INFO] WebVisualizer/node_modules отсутствует — выполните: cd WebVisualizer; npm install"
         }
         else {
-            Invoke-Logged "== npm run lint ==" { npm run lint }
-            Invoke-Logged "== npm run build ==" { npm run build }
+            $npmPath = $npm.Source
+            Push-Location $webDir
+            try {
+                Invoke-Logged "== npm run lint (WebVisualizer) ==" { & $npmPath run lint }
+                Invoke-Logged "== npm run build (WebVisualizer) ==" { & $npmPath run build }
+            }
+            finally {
+                Pop-Location
+            }
         }
     }
 

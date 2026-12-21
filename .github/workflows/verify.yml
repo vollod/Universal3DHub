@@ -26,6 +26,18 @@ jobs:
         with:
           dotnet-version: '9.0.x'
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: WebVisualizer/package-lock.json
+
+      - name: Install WebVisualizer dependencies
+        shell: pwsh
+        working-directory: WebVisualizer
+        run: npm ci
+
       - name: Verify
         shell: pwsh
         run: pwsh -NoProfile -File tools/verify.ps1

@@ -60,6 +60,46 @@ public sealed class AppSettings
     public string TextModelName { get; set; } = DefaultTextModelName;
     public string VlmModelName { get; set; } = DefaultVlmModelName;
     public string LocalAiApiKey { get; set; } = "lm-studio";
+
+    /// <summary>
+    /// Имя переменной среды, из которой берётся API-ключ, если поле «API Key» пустое
+    /// (например Strata на :8080 требует STRATA_API_KEY, Agent Orchestrator на :5055 — AO_LOCAL_API_KEY).
+    /// </summary>
+    public string? GetLocalAiApiKeyEnvironmentVariable()
+    {
+        var url = LocalAiBaseUrl?.Trim() ?? string.Empty;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            return null;
+        }
+
+        return uri.Port switch
+        {
+            5055 => "AO_LOCAL_API_KEY",
+            8080 => "STRATA_API_KEY",
+            11434 => "OLLAMA_API_KEY",
+            1234 => "LMSTUDIO_API_KEY",
+            _ => null
+        };
+    }
+
+    /// <summary>Итоговый API-ключ для запросов к локальному ИИ: поле настроек, иначе переменная среды по порту сервера.</summary>
+    public string ResolveLocalAiApiKey()
+    {
+        var configured = LocalAiApiKey?.Trim() ?? string.Empty;
+        if (configured.Length > 0)
+        {
+            return configured;
+        }
+
+        var envName = GetLocalAiApiKeyEnvironmentVariable();
+        if (string.IsNullOrWhiteSpace(envName))
+        {
+            return string.Empty;
+        }
+
+        return Environment.GetEnvironmentVariable(envName)?.Trim() ?? string.Empty;
+    }
     public bool UnloadModelBeforeHeavy3DStep { get; set; } = true;
     public string CustomUnloadEndpointUrl { get; set; } = string.Empty;
     public bool UseAgentOrchestratorFastForCopilot { get; set; } = true;

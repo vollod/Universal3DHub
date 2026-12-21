@@ -851,6 +851,97 @@ public sealed class ImageTo3dPipelineTests : IDisposable
         Assert.Equal(0, runner.RunCalls);
     }
 
+    private sealed class ApiKeyCheckingAiHandler : HttpMessageHandler
+    {
+        public string? LastAuthorizationParameter { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            LastAuthorizationParameter = request.Headers.Authorization?.Parameter;
+            if (string.IsNullOrWhiteSpace(LastAuthorizationParameter))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest)
+                {
+                    Content = new StringContent(
+                        """{"error":{"message":"Missing API key for http://127.0.0.1:8080/v1: set STRATA_API_KEY","type":"invalid_request_error"}}""",
+                        Encoding.UTF8,
+                        "application/json")
+                });
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"choices":[{"message":{"content":"OK"}}]}""", Encoding.UTF8, "application/json")
+            });
+        }
+    }
+
+    [Fact]
+    public async Task SendCopilotChatAsync_MissingApiKey400_AddsActionableHintWithSettingsAndEnvVar()
+    {
+        var runner = new FakeProcessRunner();
+        using var handler = new ApiKeyCheckingAiHandler();
+        using var localAi = new LocalAiService(runner, handler);
+        var previousEnv = Environment.GetEnvironmentVariable("STRATA_API_KEY");
+        Environment.SetEnvironmentVariable("STRATA_API_KEY", null);
+        try
+        {
+            var settings = new AppSettings
+            {
+                LocalAiBaseUrl = "http://127.0.0.1:8080/v1",
+                TextModelName = "qwen4-35b-a3b",
+                LocalAiApiKey = string.Empty
+            };
+            var history = new List<CopilotChatMessage>
+            {
+                new() { Role = "user", Context = CopilotContext.General, RawText = "hi" }
+            };
+
+            var ex = await Assert.ThrowsAsync<HttpRequestException>(() =>
+                localAi.SendCopilotChatAsync(history, "sys", settings, CancellationToken.None));
+
+            Assert.Contains("HTTP 400", ex.Message, StringComparison.Ordinal);
+            Assert.Contains("API Key", ex.Message, StringComparison.Ordinal);
+            Assert.Contains("STRATA_API_KEY", ex.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("STRATA_API_KEY", previousEnv);
+        }
+    }
+
+    [Fact]
+    public async Task SendCopilotChatAsync_UsesStrataEnvironmentKey_WhenSettingsKeyEmpty()
+    {
+        var runner = new FakeProcessRunner();
+        using var handler = new ApiKeyCheckingAiHandler();
+        using var localAi = new LocalAiService(runner, handler);
+        var previousEnv = Environment.GetEnvironmentVariable("STRATA_API_KEY");
+        Environment.SetEnvironmentVariable("STRATA_API_KEY", "test-strata-key");
+        try
+        {
+            var settings = new AppSettings
+            {
+                LocalAiBaseUrl = "http://127.0.0.1:8080/v1",
+                TextModelName = "qwen4-35b-a3b",
+                LocalAiApiKey = string.Empty
+            };
+            var history = new List<CopilotChatMessage>
+            {
+                new() { Role = "user", Context = CopilotContext.General, RawText = "hi" }
+            };
+
+            var reply = await localAi.SendCopilotChatAsync(history, "sys", settings, CancellationToken.None);
+
+            Assert.Equal("OK", reply);
+            Assert.Equal("test-strata-key", handler.LastAuthorizationParameter);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("STRATA_API_KEY", previousEnv);
+        }
+    }
+
     [Fact]
     public async Task SendCopilotChatAsync_UsesTextModel_WhenOldScreenshotOutsideLast10Messages()
     {

@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 
-const stateJsonModules = import.meta.glob<{ task?: unknown }>('/handoff/STATE.json', {
+const stateJsonModules = import.meta.glob<{ task?: unknown }>('../../../handoff/STATE.json', {
   eager: true,
   import: 'default',
 });
@@ -25,29 +25,30 @@ export interface ProjectFileEntry {
   loader?: () => Promise<string>;
 }
 
+// Файл лежит в WebVisualizer/src/utils: ../../../ — корень репозитория, ../../ — WebVisualizer, ../ — WebVisualizer/src.
 const rawTextGlobs = import.meta.glob<string>(
   [
-    '/AGENTS.md',
-    '/CHANGELOG.md',
-    '/LICENSE',
-    '/PROMT.md',
-    '/README.md',
-    '/USER_GUIDE.md',
-    '/bone_mapping.json',
-    '/bone_mapping_spec.md',
-    '/index.html',
-    '/package.json',
-    '/tsconfig.json',
-    '/vite.config.ts',
-    '/Docs/**/*.{md,txt,json}',
-    '/Scripts/**/*.{py,dsa,cs,json,ptex}',
-    '/Universal3DHub/**/*.{cs,xaml,csproj,sln,md}',
-    '/handoff/**/*.{md,json,txt,patch}',
-    '/tools/**/*.{py,ps1,cmd}',
-    '/logs/**/*.txt',
-    '/src/**/*.{ts,tsx,css,d.ts}',
-    '/.gitattributes',
-    '/.github/workflows/*.yml',
+    '../../../AGENTS.md',
+    '../../../CHANGELOG.md',
+    '../../../LICENSE',
+    '../../../PROMT.md',
+    '../../../README.md',
+    '../../../USER_GUIDE.md',
+    '../../../bone_mapping.json',
+    '../../../bone_mapping_spec.md',
+    '../../../.gitattributes',
+    '../../../.github/workflows/*.yml',
+    '../../../Docs/**/*.{md,txt,json}',
+    '../../../Scripts/**/*.{py,dsa,cs,json,ptex}',
+    '../../../Universal3DHub/**/*.{cs,xaml,csproj,sln,md}',
+    '../../../handoff/**/*.{md,json,txt,patch}',
+    '../../../tools/**/*.{py,ps1,cmd}',
+    '../../../logs/**/*.txt',
+    '../../index.html',
+    '../../package.json',
+    '../../tsconfig.json',
+    '../../vite.config.ts',
+    '../**/*.{ts,tsx,css,d.ts}',
   ],
   {
     query: '?raw',
@@ -56,13 +57,13 @@ const rawTextGlobs = import.meta.glob<string>(
 );
 
 const manualTextLoaders: Record<string, () => Promise<string>> = {
-  '/.gitignore': () => import('/.gitignore?raw').then((m) => m.default),
+  '/.gitignore': () => import('../../../.gitignore?raw').then((m) => m.default),
   '/.env.example': () => import('virtual:env-example').then((m) => m.default),
-  '/src/utils/projectFiles.ts': () => import('/src/utils/projectFiles.ts?raw').then((m) => m.default),
+  '/src/utils/projectFiles.ts': () => import('../utils/projectFiles.ts?raw').then((m) => m.default),
 };
 
 const binaryAssetUrls = import.meta.glob<string>(
-  ['/Docs/**/*.{jpg,jpeg,png,webp,gif}'],
+  ['../../../Docs/**/*.{jpg,jpeg,png,webp,gif}'],
   {
     query: '?url',
     import: 'default',
@@ -97,7 +98,18 @@ const WEB_ROOT_FILES = new Set([
 ]);
 
 function normalizeRepoPath(rawKey: string): string {
-  const clean = rawKey.replace(/^\/+/, '');
+  const key = rawKey.replace(/\\/g, '/');
+  if (key.startsWith('../../../')) {
+    return key.slice('../../../'.length);
+  }
+  if (key.startsWith('../../')) {
+    return `WebVisualizer/${key.slice('../../'.length)}`;
+  }
+  if (key.startsWith('../')) {
+    return `WebVisualizer/src/${key.slice('../'.length)}`;
+  }
+
+  const clean = key.replace(/^\/+/, '');
   if (clean.startsWith('src/') || WEB_ROOT_FILES.has(clean)) {
     return `WebVisualizer/${clean}`;
   }
@@ -141,7 +153,7 @@ function fileNameFromPath(path: string): string {
   return idx >= 0 ? path.slice(idx + 1) : path;
 }
 
-const stateJson = stateJsonModules['/handoff/STATE.json'];
+const stateJson = Object.values(stateJsonModules)[0];
 
 export const CURRENT_PROJECT_TASK: string =
   typeof stateJson?.task === 'string'

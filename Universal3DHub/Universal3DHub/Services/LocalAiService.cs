@@ -77,7 +77,7 @@ public sealed partial class LocalAiService : IDisposable
         {
             var baseUrl = NormalizeBaseUrl(settings.LocalAiBaseUrl);
             using var req = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/models");
-            AttachAuthHeader(req, settings.LocalAiApiKey);
+            AttachAuthHeader(req, settings.ResolveLocalAiApiKey());
 
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(TimeSpan.FromSeconds(10));
@@ -164,7 +164,7 @@ public sealed partial class LocalAiService : IDisposable
         {
             Content = new StringContent(JsonSerializer.Serialize(payload, JsonOptions), Encoding.UTF8, "application/json")
         };
-        AttachAuthHeader(request, settings.LocalAiApiKey);
+        AttachAuthHeader(request, settings.ResolveLocalAiApiKey());
 
         context.Log($"[LocalAI] Отправка запроса в {endpoint} (модель: {model}, VLM изображений: {(hasImages ? context.Manifest.PreviewRenders.Count(File.Exists) : 0)})");
         MarkModelInferenceActivity();
@@ -174,9 +174,7 @@ public sealed partial class LocalAiService : IDisposable
 
         if (!response.IsSuccessStatusCode)
         {
-            var hint = response.StatusCode == System.Net.HttpStatusCode.Unauthorized
-                ? " (Проверьте API-ключ: для AgentOrchestrator введите AO_LOCAL_API_KEY в Настройки -> API-ключ)"
-                : string.Empty;
+            var hint = BuildApiErrorHint(response.StatusCode, rawBody, settings);
             throw new HttpRequestException($"LocalAI вернул ошибку HTTP {(int)response.StatusCode}{hint}: {rawBody}");
         }
 
@@ -248,7 +246,7 @@ public sealed partial class LocalAiService : IDisposable
         {
             Content = new StringContent(JsonSerializer.Serialize(payload, JsonOptions), Encoding.UTF8, "application/json")
         };
-        AttachAuthHeader(request, settings.LocalAiApiKey);
+        AttachAuthHeader(request, settings.ResolveLocalAiApiKey());
         MarkModelInferenceActivity();
 
         using var response = await _httpClient.SendAsync(request, cts.Token).ConfigureAwait(false);
@@ -256,9 +254,7 @@ public sealed partial class LocalAiService : IDisposable
 
         if (!response.IsSuccessStatusCode)
         {
-            var hint = response.StatusCode == System.Net.HttpStatusCode.Unauthorized
-                ? " (Проверьте API-ключ: для AgentOrchestrator введите AO_LOCAL_API_KEY в Настройки -> API-ключ)"
-                : string.Empty;
+            var hint = BuildApiErrorHint(response.StatusCode, rawBody, settings);
             throw new HttpRequestException($"LocalAI вернул ошибку HTTP {(int)response.StatusCode}{hint}: {rawBody}");
         }
 
@@ -300,16 +296,14 @@ public sealed partial class LocalAiService : IDisposable
         {
             Content = new StringContent(JsonSerializer.Serialize(payload, JsonOptions), Encoding.UTF8, "application/json")
         };
-        AttachAuthHeader(request, settings.LocalAiApiKey);
+        AttachAuthHeader(request, settings.ResolveLocalAiApiKey());
         MarkModelInferenceActivity();
 
         using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
             var errBody = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
-            var hint = response.StatusCode == System.Net.HttpStatusCode.Unauthorized
-                ? " (Проверьте API-ключ: для AgentOrchestrator введите AO_LOCAL_API_KEY в Настройки -> API-ключ)"
-                : string.Empty;
+            var hint = BuildApiErrorHint(response.StatusCode, errBody, settings);
             throw new HttpRequestException($"LocalAI вернул ошибку HTTP {(int)response.StatusCode}{hint}: {errBody}");
         }
 
@@ -725,7 +719,7 @@ public sealed partial class LocalAiService : IDisposable
                     try
                     {
                         using var customReq = new HttpRequestMessage(HttpMethod.Post, customUrl);
-                        AttachAuthHeader(customReq, settings.LocalAiApiKey);
+                        AttachAuthHeader(customReq, settings.ResolveLocalAiApiKey());
                         using var customCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                         customCts.CancelAfter(TimeSpan.FromSeconds(15));
                         using var customRes = await _httpClient.SendAsync(customReq, customCts.Token).ConfigureAwait(false);
@@ -781,7 +775,8 @@ public sealed partial class LocalAiService : IDisposable
                 var rootUrl = $"{uri.Scheme}://{uri.Authority}";
 
                 // 2a. Проверяем LM Studio REST API v1 (/api/v1/models и POST /api/v1/models/unload)
-                var lmV1 = await ProbeLmStudioV1Async(rootUrl, settings.LocalAiApiKey, ct).ConfigureAwait(false);
+                var resolvedApiKey = settings.ResolveLocalAiApiKey();
+            var lmV1 = await ProbeLmStudioV1Async(rootUrl, resolvedApiKey, ct).ConfigureAwait(false);
                 if (lmV1.IsLmStudio)
                 {
                     if (lmV1.LoadedInstanceIds.Count == 0)
@@ -794,7 +789,7 @@ public sealed partial class LocalAiService : IDisposable
                     var anyV1Unloaded = false;
                     foreach (var instanceId in lmV1.LoadedInstanceIds)
                     {
-                        if (await UnloadLmStudioV1InstanceAsync(rootUrl, settings.LocalAiApiKey, instanceId, ct).ConfigureAwait(false))
+                        if (await UnloadLmStudioV1InstanceAsync(rootUrl, resolvedApiKey, instanceId, ct).ConfigureAwait(false))
                         {
                             anyV1Unloaded = true;
                             if (!unloadedModels.Contains(instanceId, StringComparer.OrdinalIgnoreCase))
@@ -808,7 +803,7 @@ public sealed partial class LocalAiService : IDisposable
                     if (anyV1Unloaded)
                     {
                         await Task.Delay(120, ct).ConfigureAwait(false);
-                        var postV1 = await ProbeLmStudioV1Async(rootUrl, settings.LocalAiApiKey, ct).ConfigureAwait(false);
+                        var postV1 = await ProbeLmStudioV1Async(rootUrl, resolvedApiKey, ct).ConfigureAwait(false);
                         if (postV1.IsLmStudio && postV1.LoadedInstanceIds.Count == 0)
                         {
                             var msg = $"[VRAM] LM Studio VRAM подтверждено пуста ({unloadedModels.Count} выгружено перед {workload}).";
@@ -819,7 +814,7 @@ public sealed partial class LocalAiService : IDisposable
                 }
 
                 // 2b. Проверяем LM Studio REST API v0 (/api/v0/models), чтобы знать, что это LM Studio и какие модели загружены
-                var (lmV0Reachable, lmStudioLoaded) = await ProbeLmStudioV0LoadedModelsAsync(rootUrl, settings.LocalAiApiKey, ct).ConfigureAwait(false);
+                var (lmV0Reachable, lmStudioLoaded) = await ProbeLmStudioV0LoadedModelsAsync(rootUrl, resolvedApiKey, ct).ConfigureAwait(false);
                 foreach (var loadedModel in lmStudioLoaded)
                 {
                     if (!unloadedModels.Contains(loadedModel, StringComparer.OrdinalIgnoreCase))
@@ -903,7 +898,7 @@ public sealed partial class LocalAiService : IDisposable
                     }
 
                     // 2d. Если это не LM Studio и не Ollama, но /v1/models отвечает (например Strata :8080 / llama.cpp / vLLM), не запускаем LM Studio CLI (`lms`)
-                    if (uri.Port != 1234 && await ProbeOpenAiModelsReachableAsync(normalizedBaseUrl, settings.LocalAiApiKey, ct).ConfigureAwait(false))
+                    if (uri.Port != 1234 && await ProbeOpenAiModelsReachableAsync(normalizedBaseUrl, settings.ResolveLocalAiApiKey(), ct).ConfigureAwait(false))
                     {
                         var genericMsg = $"[VRAM] Сервер {normalizedBaseUrl} отвечает по OpenAI API, но не поддерживает авто-выгрузку LM Studio/Ollama. При наличии endpoint выгрузки укажите его в 'Custom VRAM Unload URL'.";
                         log(genericMsg);
@@ -1343,6 +1338,28 @@ public sealed partial class LocalAiService : IDisposable
         {
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
         }
+    }
+
+    private static string BuildApiErrorHint(System.Net.HttpStatusCode status, string? responseBody, AppSettings settings)
+    {
+        var body = responseBody ?? string.Empty;
+        var looksLikeMissingOrRejectedKey =
+            status == System.Net.HttpStatusCode.Unauthorized ||
+            (status == System.Net.HttpStatusCode.BadRequest &&
+             (body.Contains("Missing API key", StringComparison.OrdinalIgnoreCase) ||
+              body.Contains("invalid api key", StringComparison.OrdinalIgnoreCase) ||
+              body.Contains("unauthorized", StringComparison.OrdinalIgnoreCase)));
+
+        if (!looksLikeMissingOrRejectedKey)
+        {
+            return string.Empty;
+        }
+
+        var envName = settings.GetLocalAiApiKeyEnvironmentVariable();
+        var envHint = string.IsNullOrWhiteSpace(envName)
+            ? string.Empty
+            : $" или задайте переменную среды {envName}";
+        return $" (Сервер требует API-ключ: укажите его в Настройки → Локальный ИИ и VRAM → «API Key»{envHint}.)";
     }
 
     public void Dispose()

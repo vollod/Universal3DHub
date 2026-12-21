@@ -109,4 +109,45 @@ public sealed class AppSettingsScriptSyncTests : IDisposable
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), expectedTail),
             path);
     }
+
+    [Theory]
+    [InlineData("http://127.0.0.1:8080/v1", "STRATA_API_KEY")]
+    [InlineData("http://127.0.0.1:5055/v1", "AO_LOCAL_API_KEY")]
+    [InlineData("http://localhost:11434/v1", "OLLAMA_API_KEY")]
+    [InlineData("http://localhost:1234/v1", "LMSTUDIO_API_KEY")]
+    [InlineData("https://api.openai.com/v1", null)]
+    public void GetLocalAiApiKeyEnvironmentVariable_MapsLocalServerPorts(string url, string? expected)
+    {
+        var settings = new AppSettings { LocalAiBaseUrl = url };
+
+        Assert.Equal(expected, settings.GetLocalAiApiKeyEnvironmentVariable());
+    }
+
+    [Fact]
+    public void ResolveLocalAiApiKey_PrefersConfiguredKey_ThenFallsBackToEnvironment()
+    {
+        var previous = Environment.GetEnvironmentVariable("STRATA_API_KEY");
+        try
+        {
+            Environment.SetEnvironmentVariable("STRATA_API_KEY", "env-strata-secret");
+
+            var configured = new AppSettings
+            {
+                LocalAiBaseUrl = "http://127.0.0.1:8080/v1",
+                LocalAiApiKey = "manual-secret"
+            };
+            Assert.Equal("manual-secret", configured.ResolveLocalAiApiKey());
+
+            var empty = new AppSettings
+            {
+                LocalAiBaseUrl = "http://127.0.0.1:8080/v1",
+                LocalAiApiKey = string.Empty
+            };
+            Assert.Equal("env-strata-secret", empty.ResolveLocalAiApiKey());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("STRATA_API_KEY", previous);
+        }
+    }
 }

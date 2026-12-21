@@ -30,18 +30,19 @@ type ActiveTab =
   | 'json'
   | 'files';
 
-const boneMappingModules = import.meta.glob<BoneMappingData>('/bone_mapping.json', {
+// Веб-инспектор лежит в WebVisualizer/, а bone_mapping.* — в корне репозитория.
+const boneMappingModules = import.meta.glob<BoneMappingData>('../../bone_mapping.json', {
   eager: true,
   import: 'default',
 });
-const specMarkdownModules = import.meta.glob<string>('/bone_mapping_spec.md', {
+const specMarkdownModules = import.meta.glob<string>('../../bone_mapping_spec.md', {
   eager: true,
   query: '?raw',
   import: 'default',
 });
 
-const mappingData: BoneMappingData | null = boneMappingModules['/bone_mapping.json'] ?? null;
-const specMarkdownRaw: string = specMarkdownModules['/bone_mapping_spec.md'] ?? '';
+const mappingData: BoneMappingData | null = Object.values(boneMappingModules)[0] ?? null;
+const specMarkdownRaw: string = Object.values(specMarkdownModules)[0] ?? '';
 
 const PROFILE_SPEC_URLS: Record<string, string> = {
   Genesis1Female: '/assets/aistudio/daz_Female_spec_f37ec455.json',

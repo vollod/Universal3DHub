@@ -172,7 +172,7 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
                 EditableSettings.LocalAiBaseUrl = "http://127.0.0.1:5055/v1";
                 EditableSettings.TextModelName = "agent-orchestrator-auto";
                 EditableSettings.VlmModelName = "agent-orchestrator-vision";
-                EditableSettings.LocalAiApiKey = string.Empty;
+                EditableSettings.LocalAiApiKey = GetEnvApiKey("AO_LOCAL_API_KEY");
                 EditableSettings.CustomUnloadEndpointUrl = "http://127.0.0.1:5055/v1/unload";
                 EditableSettings.UnloadModelBeforeHeavy3DStep = true;
                 EditableSettings.UseAgentOrchestratorFastForCopilot = true;
@@ -184,7 +184,7 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
                 EditableSettings.LocalAiBaseUrl = "http://127.0.0.1:8080/v1";
                 EditableSettings.TextModelName = "qwen4-35b-a3b";
                 EditableSettings.VlmModelName = "qwen2.5-vl-7b-instruct";
-                EditableSettings.LocalAiApiKey = string.Empty;
+                EditableSettings.LocalAiApiKey = GetEnvApiKey("STRATA_API_KEY");
                 EditableSettings.CustomUnloadEndpointUrl = string.Empty;
                 EditableSettings.UnloadModelBeforeHeavy3DStep = true;
                 EditableSettings.AiTimeoutSeconds = 300;
@@ -229,8 +229,22 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
         }
 
         OnPropertyChanged(nameof(EditableSettings));
-        AiTestResult = $"Применён пресет: {label}.";
+
+        var keyHint = string.Empty;
+        if (string.IsNullOrWhiteSpace(EditableSettings.ResolveLocalAiApiKey()))
+        {
+            var envName = EditableSettings.GetLocalAiApiKeyEnvironmentVariable();
+            if (!string.IsNullOrWhiteSpace(envName))
+            {
+                keyHint = $" API Key не задан: укажите его в поле «API Key» или задайте переменную среды {envName}.";
+            }
+        }
+
+        AiTestResult = $"Применён пресет: {label}.{keyHint}";
     }
+
+    private static string GetEnvApiKey(string envName) =>
+        Environment.GetEnvironmentVariable(envName)?.Trim() ?? string.Empty;
 
     private async Task TestAiConnectionAsync()
     {

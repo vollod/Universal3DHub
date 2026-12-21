@@ -37,7 +37,8 @@ export default defineConfig(() => {
         },
         load(id: string): string | undefined {
           if (id === '\0virtual:env-example') {
-            const envExamplePath = path.resolve(__dirname, '.env.example');
+            // .env.example лежит в корне репозитория, на уровень выше WebVisualizer/
+            const envExamplePath = path.resolve(__dirname, '..', '.env.example');
             const text = fs.existsSync(envExamplePath)
               ? fs.readFileSync(envExamplePath, 'utf-8')
               : '';
@@ -62,6 +63,10 @@ export default defineConfig(() => {
       host: '0.0.0.0',
       port: 3000,
       allowedHosts: true as const,
+      // Инспектор читает bone_mapping.*, Docs, Scripts, handoff и др. из корня репозитория (на уровень выше).
+      fs: {
+        allow: [path.resolve(__dirname, '..')],
+      },
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',

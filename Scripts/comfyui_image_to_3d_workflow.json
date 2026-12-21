@@ -117,7 +117,7 @@
       "remove_floaters": true,
       "remove_degenerate_faces": true,
       "reduce_faces": true,
-      "max_facenum": 90000,
+      "max_facenum": 120000,
       "smooth_normals": false,
       "trimesh": [
         "140",
